@@ -17,6 +17,7 @@ import {
 import {
   Coordinates,
   EvaluatedTarget,
+  LogoutSnapshot,
   PlannerConfig,
   RouteStop,
   StructureType,
@@ -28,6 +29,7 @@ interface QueueViewProps {
   routeStops: RouteStop[];
   config: PlannerConfig;
   startCoords: Coordinates;
+  logoutSnapshot: LogoutSnapshot;
   onUpdateStartCoords: (coords: Coordinates) => void;
   onOpenAddModal: () => void;
   onOpenBlacklistModal: (target: EvaluatedTarget) => void;
@@ -36,6 +38,7 @@ interface QueueViewProps {
   onDeleteTarget: (targetId: string) => void;
   onSwitchTravelMode: (mode: 'walking' | 'elytra') => void;
   onNavigateToMap: (targetId: string) => void;
+  onNavigateToLogoff: () => void;
 }
 
 const STATE_LABELS: Record<TargetState, string> = {
@@ -59,6 +62,7 @@ export function QueueView({
   routeStops,
   config,
   startCoords,
+  logoutSnapshot,
   onUpdateStartCoords,
   onOpenAddModal,
   onOpenBlacklistModal,
@@ -67,6 +71,7 @@ export function QueueView({
   onDeleteTarget,
   onSwitchTravelMode,
   onNavigateToMap,
+  onNavigateToLogoff,
 }: QueueViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [structureFilter, setStructureFilter] = useState<StructureType | 'all'>('all');
@@ -348,6 +353,20 @@ export function QueueView({
             </span>
             <span aria-hidden="true">·</span>
             <span>Fabric {config.minecraftVersion}</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={onNavigateToLogoff}
+              className="text-ink-secondary hover:text-accent underline-offset-2 hover:underline cursor-pointer"
+            >
+              Last log-off:{' '}
+              <span className="font-mono text-ink tabular-nums">
+                {logoutSnapshot.coords.x}, {logoutSnapshot.coords.y}, {logoutSnapshot.coords.z}
+              </span>{' '}
+              ({logoutSnapshot.playerHealth} HP ·{' '}
+              {logoutSnapshot.nearbyActors.filter((a) => a.kind === 'player').length}p /{' '}
+              {logoutSnapshot.nearbyActors.filter((a) => a.kind === 'hostile').length}h)
+            </button>
           </div>
         )}
       </div>

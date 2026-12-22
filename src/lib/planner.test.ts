@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assessLogoutRisk,
   buildGreedyRoute,
   computeChunkHash,
   computeChunkKey,
   createDefaultConfig,
   evaluateTarget,
   generateExportBundle,
+  sortNearbyActors,
   toNetherCoords,
   validateTargetInput,
 } from './planner';
-import { INITIAL_BLACKLIST, INITIAL_TARGETS } from './seedData';
+import {
+  INITIAL_BLACKLIST,
+  INITIAL_LOGOUT_SNAPSHOT,
+  INITIAL_TARGETS,
+} from './seedData';
 
 test('default config uses Fabric 1.21.11 and walking mode as default', () => {
   const cfg = createDefaultConfig();
@@ -148,5 +154,41 @@ test('default config and exports bind Right Ctrl + L to open settings', () => {
   assert.equal(modCfg.keybinds.openConfig.label, 'Right Ctrl + L');
   assert.ok(bundle.baritoneCommands.includes('Open settings keybind: Right Ctrl + L'));
 });
+
+test('logout snapshot sorts players first, assesses risk, and exports cleanly', () => {
+  const sorted = sortNearbyActors(INITIAL_LOGOUT_SNAPSHOT.nearbyActors);
+  assert.equal(sorted[0].kind, 'player');
+  assert.equal(sorted[1].kind, 'hostile');
+
+  const highRisk = assessLogoutRisk(INITIAL_LOGOUT_SNAPSHOT);
+  assert.equal(highRisk.level, 'danger');
+  assert.ok(highRisk.summary.includes('player'));
+
+  const clearRisk = assessLogoutRisk({
+    ...INITIAL_LOGOUT_SNAPSHOT,
+    playerHealth: 20,
+    playerHunger: 20,
+    nearbyActors: [],
+  });
+  assert.equal(clearRisk.level, 'clear');
+
+  const cfg = createDefaultConfig();
+  const bundle = generateExportBundle(
+    INITIAL_TARGETS,
+    INITIAL_BLACKLIST,
+    cfg,
+    { x: 0, y: 64, z: 0 },
+    Date.now(),
+    INITIAL_LOGOUT_SNAPSHOT
+  );
+  const queueJson = JSON.parse(bundle.seedQueueJson);
+  const modCfg = JSON.parse(bundle.modConfigJson);
+  assert.equal(queueJson.lastLogoutSnapshot.coords.x, 214);
+  assert.equal(queueJson.lastLogoutSnapshot.nearbyActors[0].name, 'Kestrel_94');
+  assert.equal(queueJson.lastLogoutSnapshot.nearbyActors[0].health, 19);
+  assert.equal(modCfg.logoutCapture.enabled, true);
+  assert.equal(modCfg.logoutCapture.recordHealthLevels, true);
+});
+
 
 

@@ -5,12 +5,22 @@ import {
   EvaluatedTarget,
   ExportBundle,
   FailureReason,
+  LogoutReason,
+  LogoutSnapshot,
+  NearbyActorSnapshot,
   PlannerConfig,
   RouteStop,
   StructureTarget,
   StructureType,
   TargetState,
 } from './types';
+
+export const LOGOUT_REASON_LABELS: Record<LogoutReason, string> = {
+  manual_logout: 'Manual log-off',
+  disconnect: 'Connection lost',
+  server_restart: 'Server restart',
+  low_tps_pause: 'Low TPS pause',
+};
 
 export const STRUCTURE_META: Record<
   StructureType,
@@ -98,6 +108,15 @@ export function createDefaultConfig(): PlannerConfig {
       openConfigKey: 'key.keyboard.l',
       openConfigModifier: 'key.keyboard.right.control',
       openConfigLabel: 'Right Ctrl + L',
+    },
+    logoutCapture: {
+      enabled: true,
+      scanRadiusBlocks: 64,
+      recordPlayers: true,
+      recordEntities: true,
+      recordHealthLevels: true,
+      recordInventoryCounts: true,
+      setOriginOnReconnect: true,
     },
     stability: {
       maxActionsPerSecond: 4,
@@ -484,12 +503,81 @@ export function validateTargetInput(input: {
   return errors;
 }
 
+export function sortNearbyActors(actors: NearbyActorSnapshot[]): NearbyActorSnapshot[] {
+  const kindRank: Record<NearbyActorSnapshot['kind'], number> = {
+    player: 0,
+    hostile: 1,
+    neutral: 2,
+    passive: 3,
+  };
+  return [...actors].sort((a, b) => {
+    if (kindRank[a.kind] !== kindRank[b.kind]) {
+      return kindRank[a.kind] - kindRank[b.kind];
+    }
+    return a.distance - b.distance;
+  });
+}
+
+export function assessLogoutRisk(snapshot: LogoutSnapshot): {
+  level: 'clear' | 'caution' | 'danger';
+  label: string;
+  summary: string;
+} {
+  const players = snapshot.nearbyActors.filter((a) => a.kind === 'player');
+  const hostiles = snapshot.nearbyActors.filter((a) => a.kind === 'hostile');
+  const closeHostiles = hostiles.filter((a) => a.distance <= 16);
+  const lowHp = snapshot.playerHealth <= 8;
+
+  if (players.length > 0 || lowHp || closeHostiles.length >= 2) {
+    const reasons: string[] = [];
+    if (players.length > 0) {
+      reasons.push(`${players.length} ${players.length === 1 ? 'player' : 'players'} nearby`);
+    }
+    if (lowHp) {
+      reasons.push(`low health (${snapshot.playerHealth}/${snapshot.playerMaxHealth} HP)`);
+    }
+    if (closeHostiles.length >= 2) {
+      reasons.push(`${closeHostiles.length} hostiles within 16m`);
+    }
+    return {
+      level: 'danger',
+      label: 'High alert',
+      summary: reasons.join(' · '),
+    };
+  }
+
+  if (hostiles.length > 0 || snapshot.playerHealth <= 14 || snapshot.playerHunger <= 8) {
+    const reasons: string[] = [];
+    if (hostiles.length > 0) {
+      reasons.push(`${hostiles.length} ${hostiles.length === 1 ? 'hostile' : 'hostiles'} in range`);
+    }
+    if (snapshot.playerHealth <= 14) {
+      reasons.push(`health at ${snapshot.playerHealth}/${snapshot.playerMaxHealth} HP`);
+    }
+    if (snapshot.playerHunger <= 8) {
+      reasons.push(`low hunger (${snapshot.playerHunger}/20)`);
+    }
+    return {
+      level: 'caution',
+      label: 'Caution',
+      summary: reasons.join(' · '),
+    };
+  }
+
+  return {
+    level: 'clear',
+    label: 'Clear',
+    summary: 'No players or hostiles recorded nearby.',
+  };
+}
+
 export function generateExportBundle(
   targets: StructureTarget[],
   blacklist: BlacklistEntry[],
   config: PlannerConfig,
   startOverworld: Coordinates,
-  now: number = Date.now()
+  now: number = Date.now(),
+  logoutSnapshot?: LogoutSnapshot
 ): ExportBundle {
   const route = buildGreedyRoute(targets, startOverworld, config, blacklist, now);
 
@@ -503,6 +591,28 @@ export function generateExportBundle(
     elytraFlyEnabled: config.elytraFlyEnabled,
     generatedAt: new Date(now).toISOString(),
     startOverworld,
+    ...(logoutSnapshot
+      ? {
+          lastLogoutSnapshot: {
+            capturedAt: new Date(logoutSnapshot.capturedAt).toISOString(),
+            reason: logoutSnapshot.reason,
+            dimension: logoutSnapshot.dimension,
+            coords: logoutSnapshot.coords,
+            playerHealth: logoutSnapshot.playerHealth,
+            playerMaxHealth: logoutSnapshot.playerMaxHealth,
+            playerHunger: logoutSnapshot.playerHunger,
+            inventory: {
+              emptyShulkers: logoutSnapshot.emptyShulkers,
+              fullShulkers: logoutSnapshot.fullShulkers,
+              hasEnderChest: logoutSnapshot.hasEnderChest,
+              applesCollected: logoutSnapshot.applesCollected,
+              rocketsRemaining: logoutSnapshot.rocketsRemaining,
+            },
+            nearbyActors: sortNearbyActors(logoutSnapshot.nearbyActors),
+            notes: logoutSnapshot.notes,
+          },
+        }
+      : {}),
     weights: config.weights,
     queue: route.map((stop) => ({
       order: stop.order,
@@ -632,6 +742,16 @@ export function generateExportBundle(
         modifier: config.keybinds.openConfigModifier,
         key: config.keybinds.openConfigKey,
       },
+    },
+    logoutCapture: {
+      enabled: config.logoutCapture.enabled,
+      scanRadiusBlocks: config.logoutCapture.scanRadiusBlocks,
+      recordPlayers: config.logoutCapture.recordPlayers,
+      recordEntities: config.logoutCapture.recordEntities,
+      recordHealthLevels: config.logoutCapture.recordHealthLevels,
+      recordInventoryCounts: config.logoutCapture.recordInventoryCounts,
+      setOriginOnReconnect: config.logoutCapture.setOriginOnReconnect,
+      persistFile: 'config/atlas_queue/last_logout.json',
     },
     guards: {
       maxActionsPerSecond: config.stability.maxActionsPerSecond,

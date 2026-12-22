@@ -1,12 +1,25 @@
 import { useMemo, useState } from 'react';
 import { Ban, CheckCircle2 } from 'lucide-react';
-import { formatCoords, formatDuration, STRUCTURE_META } from '../lib/planner';
-import { Coordinates, EvaluatedTarget, PlannerConfig, RouteStop } from '../lib/types';
+import {
+  formatCoords,
+  formatDuration,
+  STRUCTURE_META,
+  toNetherCoords,
+  toOverworldCoords,
+} from '../lib/planner';
+import {
+  Coordinates,
+  EvaluatedTarget,
+  LogoutSnapshot,
+  PlannerConfig,
+  RouteStop,
+} from '../lib/types';
 
 interface RouteMapViewProps {
   evaluatedTargets: EvaluatedTarget[];
   routeStops: RouteStop[];
   startCoords: Coordinates;
+  logoutSnapshot: LogoutSnapshot;
   config: PlannerConfig;
   selectedTargetId: string | null;
   onSelectTarget: (id: string) => void;
@@ -22,6 +35,7 @@ export function RouteMapView({
   evaluatedTargets,
   routeStops,
   startCoords,
+  logoutSnapshot,
   config,
   selectedTargetId,
   onSelectTarget,
@@ -260,6 +274,9 @@ export function RouteMapView({
               <text
                 y={-10}
                 textAnchor="middle"
+                style={{ paintOrder: 'stroke' }}
+                stroke="#fbfbfc"
+                strokeWidth={3}
                 className="fill-[#11161c] text-[10px] font-semibold"
               >
                 Origin
@@ -325,22 +342,151 @@ export function RouteMapView({
                       {stop.order}
                     </text>
                   )}
-                  {isSelected && (
-                    <text
-                      y={-18}
-                      textAnchor="middle"
-                      style={{ paintOrder: 'stroke' }}
-                      stroke="#fbfbfc"
-                      strokeWidth={4}
-                      strokeLinejoin="round"
-                      className="fill-[#11161c] text-[10.5px] font-semibold"
-                    >
-                      {ev.target.label}
-                    </text>
-                  )}
                 </g>
               );
             })}
+
+            {/* Top overlay: selected target label */}
+            {selectedEval && (() => {
+              const pt =
+                spaceMode === 'nether' ? selectedEval.netherCoords : selectedEval.overworldCoords;
+              const { px, py } = projection.project(pt.x, pt.z);
+              return (
+                <text
+                  x={px}
+                  y={py - 19}
+                  textAnchor="middle"
+                  style={{ paintOrder: 'stroke' }}
+                  stroke="#fbfbfc"
+                  strokeWidth={4}
+                  strokeLinejoin="round"
+                  className="fill-[#11161c] text-[10.5px] font-semibold pointer-events-none"
+                >
+                  {selectedEval.target.label}
+                </text>
+              );
+            })()}
+
+            {/* Top overlay: Last log-off position marker with collision-free callout */}
+            {(() => {
+              const logPos =
+                spaceMode === 'nether'
+                  ? logoutSnapshot.dimension === 'nether'
+                    ? logoutSnapshot.coords
+                    : toNetherCoords(logoutSnapshot.coords)
+                  : logoutSnapshot.dimension === 'overworld'
+                  ? logoutSnapshot.coords
+                  : toOverworldCoords(logoutSnapshot.coords);
+              const lp = projection.project(logPos.x, logPos.z);
+
+              // Pick the clearest label position around the log-off diamond,
+              // avoiding both nearby markers and the selected target's text label.
+              const occupiedPts = [
+                originPt,
+                ...evaluatedTargets.map((ev) => {
+                  const pt = spaceMode === 'nether' ? ev.netherCoords : ev.overworldCoords;
+                  return projection.project(pt.x, pt.z);
+                }),
+              ];
+              const selectedLabelPt = selectedEval
+                ? (() => {
+                    const pt =
+                      spaceMode === 'nether'
+                        ? selectedEval.netherCoords
+                        : selectedEval.overworldCoords;
+                    const p = projection.project(pt.x, pt.z);
+                    return { px: p.px, py: p.py - 22 };
+                  })()
+                : null;
+              const candidates: Array<{
+                dx: number;
+                dy: number;
+                anchor: 'start' | 'middle' | 'end';
+                line?: boolean;
+              }> = [
+                { dx: -10, dy: 30, anchor: 'end', line: true },
+                { dx: 10, dy: 30, anchor: 'start', line: true },
+                { dx: 0, dy: 32, anchor: 'middle', line: true },
+                { dx: 0, dy: 21, anchor: 'middle' },
+                { dx: -16, dy: 4, anchor: 'end' },
+                { dx: 16, dy: 4, anchor: 'start' },
+                { dx: 0, dy: -16, anchor: 'middle' },
+              ];
+              const scoreCandidate = (c: {
+                dx: number;
+                dy: number;
+                anchor: 'start' | 'middle' | 'end';
+                line?: boolean;
+              }) => {
+                const lx =
+                  lp.px + c.dx + (c.anchor === 'end' ? -20 : c.anchor === 'start' ? 20 : 0);
+                const ly = lp.py + c.dy - 3;
+                let minDist = Infinity;
+                for (const op of occupiedPts) {
+                  const d = Math.hypot(lx - op.px, ly - op.py);
+                  if (d < minDist) minDist = d;
+                }
+                if (selectedLabelPt) {
+                  // Approximate label box clearance so Log-off never overlaps the title above a dot
+                  const dxLabel = Math.max(0, Math.abs(lx - selectedLabelPt.px) - 56);
+                  const dyLabel = Math.abs(ly - selectedLabelPt.py);
+                  const labelDist = Math.hypot(dxLabel, dyLabel * 1.4);
+                  minDist = Math.min(minDist, labelDist);
+                }
+                // Slight preference for compact offsets without leader lines when clear
+                return minDist - (c.line ? 4 : 0);
+              };
+              let best = candidates[0];
+              let bestScore = scoreCandidate(best);
+              for (const c of candidates.slice(1)) {
+                const s = scoreCandidate(c);
+                if (s > bestScore + 1) {
+                  best = c;
+                  bestScore = s;
+                }
+              }
+              const nearTarget = occupiedPts.some((op) => Math.hypot(lp.px - op.px, lp.py - op.py) < 16);
+              const diamondX = nearTarget ? lp.px - 9 : lp.px;
+              const diamondY = nearTarget ? lp.py + 5 : lp.py;
+
+              return (
+                <g className="pointer-events-none">
+                  <title>{`Last log-off: ${formatCoords(logPos)} (${logoutSnapshot.playerHealth}/20 HP)`}</title>
+                  {best.line && (
+                    <line
+                      x1={diamondX}
+                      y1={diamondY + 4}
+                      x2={lp.px + best.dx + (best.anchor === 'end' ? -2 : best.anchor === 'start' ? 2 : 0)}
+                      y2={lp.py + best.dy - 9}
+                      stroke="#7c3aed"
+                      strokeWidth={1.1}
+                      strokeOpacity={0.75}
+                      strokeDasharray="2 2"
+                    />
+                  )}
+                  <g transform={`translate(${diamondX}, ${diamondY})`}>
+                    <polygon
+                      points="0,-6.5 6.5,0 0,6.5 -6.5,0"
+                      fill="#7c3aed"
+                      stroke="#ffffff"
+                      strokeWidth={1.75}
+                    />
+                  </g>
+                  <text
+                    x={lp.px + best.dx}
+                    y={lp.py + best.dy}
+                    textAnchor={best.anchor}
+                    style={{ paintOrder: 'stroke' }}
+                    stroke="#fbfbfc"
+                    strokeWidth={4}
+                    strokeLinejoin="round"
+                    className="fill-[#5b21b6] text-[10px] font-semibold"
+                  >
+                    Log-off
+                  </text>
+                </g>
+              );
+            })()}
           </svg>
         </div>
 
@@ -369,6 +515,10 @@ export function RouteMapView({
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[#b91c1c]/60" aria-hidden="true" />
             Skipped / cached
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rotate-45 bg-[#7c3aed] inline-block" aria-hidden="true" />
+            Last log-off
           </span>
         </div>
       </div>

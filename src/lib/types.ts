@@ -107,6 +107,15 @@ export interface PlannerConfig {
     openConfigModifier: string;
     openConfigLabel: string;
   };
+  logoutCapture: {
+    enabled: boolean;
+    scanRadiusBlocks: number;
+    recordPlayers: boolean;
+    recordEntities: boolean;
+    recordHealthLevels: boolean;
+    recordInventoryCounts: boolean;
+    setOriginOnReconnect: boolean;
+  };
   stability: {
     maxActionsPerSecond: number;
     minContainerOpenDelayMs: number;
@@ -118,6 +127,37 @@ export interface PlannerConfig {
     versionMismatchPermanent: boolean;
   };
   weights: Record<StructureType, StructureWeightConfig>;
+}
+
+export type ActorKind = 'player' | 'hostile' | 'neutral' | 'passive';
+
+export type LogoutReason = 'manual_logout' | 'disconnect' | 'server_restart' | 'low_tps_pause';
+
+export interface NearbyActorSnapshot {
+  id: string;
+  name: string;
+  kind: ActorKind;
+  health: number;
+  maxHealth: number;
+  distance: number;
+  note: string;
+}
+
+export interface LogoutSnapshot {
+  capturedAt: number;
+  dimension: Dimension;
+  coords: Coordinates;
+  reason: LogoutReason;
+  playerHealth: number;
+  playerMaxHealth: number;
+  playerHunger: number;
+  emptyShulkers: number;
+  fullShulkers: number;
+  hasEnderChest: boolean;
+  applesCollected: number;
+  rocketsRemaining: number;
+  nearbyActors: NearbyActorSnapshot[];
+  notes: string;
 }
 
 export interface EvaluatedTarget {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Download,
+  History,
   ListOrdered,
   Map as MapIcon,
   Menu,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { BlacklistView } from './components/BlacklistView';
 import { ExportView } from './components/ExportView';
+import { LogoffView } from './components/LogoffView';
 import { QueueView } from './components/QueueView';
 import { RouteMapView } from './components/RouteMapView';
 import { RoutingConfigView } from './components/RoutingConfigView';
@@ -21,17 +23,22 @@ import {
   generateExportBundle,
   sortQueueByEV,
 } from './lib/planner';
-import { INITIAL_BLACKLIST, INITIAL_TARGETS } from './lib/seedData';
+import {
+  INITIAL_BLACKLIST,
+  INITIAL_LOGOUT_SNAPSHOT,
+  INITIAL_TARGETS,
+} from './lib/seedData';
 import {
   BlacklistEntry,
   Coordinates,
   EvaluatedTarget,
   FailureReason,
+  LogoutSnapshot,
   PlannerConfig,
   StructureTarget,
 } from './lib/types';
 
-type ActiveView = 'queue' | 'map' | 'blacklist' | 'routing' | 'export';
+type ActiveView = 'queue' | 'map' | 'logoff' | 'blacklist' | 'routing' | 'export';
 
 const STORAGE_KEY = 'atlas-queue-state-v1';
 
@@ -40,6 +47,7 @@ interface PersistedState {
   blacklist: BlacklistEntry[];
   config: PlannerConfig;
   startCoords: Coordinates;
+  logoutSnapshot: LogoutSnapshot;
 }
 
 function loadState(): PersistedState {
@@ -51,6 +59,7 @@ function loadState(): PersistedState {
         blacklist: INITIAL_BLACKLIST,
         config: createDefaultConfig(),
         startCoords: { x: 0, y: 64, z: 0 },
+        logoutSnapshot: INITIAL_LOGOUT_SNAPSHOT,
       };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
@@ -67,6 +76,7 @@ function loadState(): PersistedState {
             scanning: { ...defaultCfg.scanning, ...(parsed.config.scanning ?? {}) },
             stashing: { ...defaultCfg.stashing, ...(parsed.config.stashing ?? {}) },
             keybinds: { ...defaultCfg.keybinds, ...(parsed.config.keybinds ?? {}) },
+            logoutCapture: { ...defaultCfg.logoutCapture, ...(parsed.config.logoutCapture ?? {}) },
             stability: { ...defaultCfg.stability, ...(parsed.config.stability ?? {}) },
           }
         : defaultCfg,
@@ -74,6 +84,10 @@ function loadState(): PersistedState {
         parsed.startCoords && typeof parsed.startCoords.x === 'number'
           ? parsed.startCoords
           : { x: 0, y: 64, z: 0 },
+      logoutSnapshot:
+        parsed.logoutSnapshot && Array.isArray(parsed.logoutSnapshot.nearbyActors)
+          ? parsed.logoutSnapshot
+          : INITIAL_LOGOUT_SNAPSHOT,
     };
   } catch {
     return {
@@ -81,6 +95,7 @@ function loadState(): PersistedState {
       blacklist: INITIAL_BLACKLIST,
       config: createDefaultConfig(),
       startCoords: { x: 0, y: 64, z: 0 },
+      logoutSnapshot: INITIAL_LOGOUT_SNAPSHOT,
     };
   }
 }
@@ -88,6 +103,7 @@ function loadState(): PersistedState {
 const NAV_ITEMS: { id: ActiveView; label: string; icon: typeof ListOrdered }[] = [
   { id: 'queue', label: 'Seed queue', icon: ListOrdered },
   { id: 'map', label: 'Route map', icon: MapIcon },
+  { id: 'logoff', label: 'Last log-off', icon: History },
   { id: 'blacklist', label: 'Blacklist', icon: Ban },
   { id: 'routing', label: 'Routing', icon: SlidersHorizontal },
   { id: 'export', label: 'Export', icon: Download },
@@ -96,6 +112,7 @@ const NAV_ITEMS: { id: ActiveView; label: string; icon: typeof ListOrdered }[] =
 const VIEW_TITLES: Record<ActiveView, string> = {
   queue: 'Seed queue',
   map: 'Route map',
+  logoff: 'Last log-off',
   blacklist: 'Failure blacklist',
   routing: 'Routing & guards',
   export: 'Export bundle',
@@ -168,8 +185,15 @@ export default function App() {
 
   const exportBundle = useMemo(
     () =>
-      generateExportBundle(state.targets, state.blacklist, state.config, state.startCoords),
-    [state.targets, state.blacklist, state.config, state.startCoords]
+      generateExportBundle(
+        state.targets,
+        state.blacklist,
+        state.config,
+        state.startCoords,
+        Date.now(),
+        state.logoutSnapshot
+      ),
+    [state.targets, state.blacklist, state.config, state.startCoords, state.logoutSnapshot]
   );
 
   function handleAddTarget(target: StructureTarget) {
@@ -371,6 +395,11 @@ export default function App() {
                     {routeStops.length}
                   </span>
                 )}
+                {id === 'logoff' && (
+                  <span className="font-mono text-xs text-ink-muted tabular-nums">
+                    {state.logoutSnapshot.nearbyActors.length}
+                  </span>
+                )}
                 {id === 'blacklist' && (
                   <span className="font-mono text-xs text-ink-muted tabular-nums">
                     {blacklistCount}
@@ -500,6 +529,7 @@ export default function App() {
               routeStops={routeStops}
               config={state.config}
               startCoords={state.startCoords}
+              logoutSnapshot={state.logoutSnapshot}
               onUpdateStartCoords={(startCoords) => setState((prev) => ({ ...prev, startCoords }))}
               onOpenAddModal={() => setShowAddModal(true)}
               onOpenBlacklistModal={(ev) => setBlacklistTarget(ev)}
@@ -511,6 +541,7 @@ export default function App() {
                 setSelectedMapTargetId(id);
                 setActiveView('map');
               }}
+              onNavigateToLogoff={() => setActiveView('logoff')}
             />
           )}
 
@@ -519,11 +550,29 @@ export default function App() {
               evaluatedTargets={evaluatedTargets}
               routeStops={routeStops}
               startCoords={state.startCoords}
+              logoutSnapshot={state.logoutSnapshot}
               config={state.config}
               selectedTargetId={selectedMapTargetId}
               onSelectTarget={(id) => setSelectedMapTargetId(id)}
               onOpenBlacklistModal={(ev) => setBlacklistTarget(ev)}
               onMarkFound={handleMarkFound}
+            />
+          )}
+
+          {activeView === 'logoff' && (
+            <LogoffView
+              snapshot={state.logoutSnapshot}
+              onUpdateSnapshot={(logoutSnapshot) => {
+                setState((prev) => ({ ...prev, logoutSnapshot }));
+                flashNotice('Updated last log-off snapshot');
+              }}
+              onUseAsOrigin={(overworldCoords) => {
+                setState((prev) => ({ ...prev, startCoords: overworldCoords }));
+                setActiveView('queue');
+                flashNotice(
+                  `Queue origin set to log-off coords (${overworldCoords.x}, ${overworldCoords.y}, ${overworldCoords.z})`
+                );
+              }}
             />
           )}
 

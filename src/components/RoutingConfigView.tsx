@@ -606,7 +606,66 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
         </div>
       </section>
 
-      {/* Section 5: Structure EV weights */}
+      {/* Section 6: Log-off snapshot & entity tracking */}
+      <section className="bg-surface border border-border-hairline rounded-lg p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-ink font-display">
+            Log-off snapshot & nearby entity tracking
+          </h2>
+          <p className="mt-1 text-xs text-ink-secondary">
+            Records your latest coordinates, nearby players/entities with health levels, and shulker/ender chest inventory counts whenever you log off or disconnect.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          {(
+            [
+              ['enabled', 'Save snapshot on log-off or disconnect'],
+              ['recordPlayers', 'Record nearby players & distance'],
+              ['recordEntities', 'Record nearby hostile, neutral & passive mobs'],
+              ['recordHealthLevels', 'Capture player & entity HP levels'],
+              ['recordInventoryCounts', 'Save shulker, ender chest, apple & rocket counts'],
+              ['setOriginOnReconnect', 'Auto-set queue origin from log-off coords'],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} className="inline-flex items-center gap-2.5 cursor-pointer text-ink">
+              <input
+                type="checkbox"
+                checked={config.logoutCapture[key]}
+                onChange={(e) =>
+                  updateField('logoutCapture', {
+                    ...config.logoutCapture,
+                    [key]: e.target.checked,
+                  })
+                }
+                className="accent-accent"
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+
+        <div className="max-w-xs pt-1">
+          <label className="block">
+            <span className="text-xs font-medium text-ink-secondary">Entity scan radius (blocks)</span>
+            <input
+              type="number"
+              min={8}
+              max={128}
+              value={config.logoutCapture.scanRadiusBlocks}
+              onChange={(e) =>
+                updateField('logoutCapture', {
+                  ...config.logoutCapture,
+                  scanRadiusBlocks: Math.min(128, Math.max(8, Number(e.target.value) || 64)),
+                })
+              }
+              className="mt-1 w-full px-3 py-2 text-xs font-mono bg-surface border border-border-hairline rounded-lg text-ink tabular-nums"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Section 7: Structure EV weights */}
       <section className="bg-surface border border-border-hairline rounded-lg p-5 space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-ink font-display">

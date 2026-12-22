@@ -1,5 +1,5 @@
 import { computeChunkHash, computeChunkKey } from './planner';
-import { BlacklistEntry, StructureTarget } from './types';
+import { BlacklistEntry, LogoutSnapshot, StructureTarget } from './types';
 
 const SEED = '-4172144997902289642';
 const BASE_TIME = Date.now();
@@ -251,3 +251,67 @@ export const INITIAL_BLACKLIST: BlacklistEntry[] = [
     attempts: 1,
   },
 ];
+
+export const INITIAL_LOGOUT_SNAPSHOT: LogoutSnapshot = {
+  capturedAt: BASE_TIME - 42 * 60 * 1000,
+  dimension: 'nether',
+  coords: { x: 214, y: 128, z: -38 },
+  reason: 'disconnect',
+  playerHealth: 17,
+  playerMaxHealth: 20,
+  playerHunger: 18,
+  emptyShulkers: 2,
+  fullShulkers: 1,
+  hasEnderChest: true,
+  applesCollected: 29,
+  rocketsRemaining: 46,
+  notes: 'Paused near +X highway approaching Deep Slate Basin City portal.',
+  nearbyActors: [
+    {
+      id: 'act-1',
+      name: 'Kestrel_94',
+      kind: 'player',
+      health: 19,
+      maxHealth: 20,
+      distance: 28,
+      note: 'Elytra equipped, moving south',
+    },
+    {
+      id: 'act-2',
+      name: 'Piglin Brute',
+      kind: 'hostile',
+      health: 42,
+      maxHealth: 50,
+      distance: 19,
+      note: 'Golden axe, below bedrock roof',
+    },
+    {
+      id: 'act-3',
+      name: 'Ghast',
+      kind: 'hostile',
+      health: 10,
+      maxHealth: 10,
+      distance: 46,
+      note: 'Idle below roof level',
+    },
+    {
+      id: 'act-4',
+      name: 'Zombified Piglin',
+      kind: 'neutral',
+      health: 20,
+      maxHealth: 20,
+      distance: 14,
+      note: 'Unprovoked',
+    },
+    {
+      id: 'act-5',
+      name: 'Strider',
+      kind: 'passive',
+      health: 18,
+      maxHealth: 20,
+      distance: 52,
+      note: 'Lava basin below',
+    },
+  ],
+};
+
