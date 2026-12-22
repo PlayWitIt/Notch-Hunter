@@ -1,0 +1,726 @@
+import {
+  BlacklistEntry,
+  Coordinates,
+  Dimension,
+  EvaluatedTarget,
+  ExportBundle,
+  FailureReason,
+  PlannerConfig,
+  RouteStop,
+  StructureTarget,
+  StructureType,
+  TargetState,
+} from './types';
+
+export const STRUCTURE_META: Record<
+  StructureType,
+  { name: string; shortName: string; defaultDim: Dimension; color: string }
+> = {
+  ancient_city: {
+    name: 'Ancient City',
+    shortName: 'Ancient City',
+    defaultDim: 'overworld',
+    color: '#1e3a5f',
+  },
+  woodland_mansion: {
+    name: 'Woodland Mansion',
+    shortName: 'Mansion',
+    defaultDim: 'overworld',
+    color: '#5c4033',
+  },
+  bastion_remnant: {
+    name: 'Bastion Remnant',
+    shortName: 'Bastion',
+    defaultDim: 'nether',
+    color: '#7c2d12',
+  },
+  desert_pyramid: {
+    name: 'Desert Pyramid',
+    shortName: 'Pyramid',
+    defaultDim: 'overworld',
+    color: '#b45309',
+  },
+};
+
+export const FAILURE_REASON_LABELS: Record<FailureReason, string> = {
+  empty_loot: 'Empty containers',
+  missing_structure: 'Missing structure',
+  version_mismatch: 'Version mismatch',
+  chunk_hash_changed: 'Chunk hash changed',
+  timeout_scan: 'Scan time exceeded',
+};
+
+export const WALKING_BLOCKS_PER_SEC = 4.3;
+export const ELYTRA_BLOCKS_PER_SEC = 30.0;
+export const HIGHWAY_SPEED_BONUS = 1.18;
+
+export function createDefaultConfig(): PlannerConfig {
+  return {
+    modLoader: 'fabric',
+    minecraftVersion: '1.21.11',
+    worldSeed: '-4172144997902289642',
+    targetItemId: 'minecraft:enchanted_golden_apple',
+    travelMode: 'walking',
+    elytraFlyEnabled: false,
+    elytraProfile: {
+      cruisingAltitude: 128,
+      highwaySnapRadius: 96,
+      autoLandOnArrival: true,
+      rocketReserveMin: 16,
+    },
+    routing: {
+      preferNetherRoof: true,
+      netherRoofY: 128,
+      useHighwayNetwork: true,
+      highwayPenaltyFactor: 1.25,
+      boundedScanSeconds: 45,
+      advanceImmediatelyOnEmpty: true,
+      maxDetourBlocks: 256,
+    },
+    scanning: {
+      scanChests: true,
+      scanBarrelsAndShulkers: true,
+      scanHoppersAndMinecarts: true,
+      scanGroundDrops: true,
+      strictItemIdMatch: true,
+      ignoreRenamedDecoys: true,
+      cacheChunkHashes: true,
+    },
+    stashing: {
+      autoCollectAndAdvance: true,
+      stashIntoEmptyShulker: true,
+      shulkerSlotCapacity: 27,
+      depositFullShulkerInEnderChest: true,
+      reclaimEnderChestAfterDeposit: true,
+      requireEnderChestInInventory: true,
+    },
+    keybinds: {
+      openConfigKey: 'key.keyboard.l',
+      openConfigModifier: 'key.keyboard.right.control',
+      openConfigLabel: 'Right Ctrl + L',
+    },
+    stability: {
+      maxActionsPerSecond: 4,
+      minContainerOpenDelayMs: 350,
+      minTpsThreshold: 14.0,
+      pauseOnLowTps: true,
+      autoRequeueOnDisconnect: true,
+      reconnectBackoffSec: 15,
+      defaultCooldownHours: 72,
+      versionMismatchPermanent: true,
+    },
+    weights: {
+      ancient_city: {
+        evWeight: 1.45,
+        baseDropChance: 0.084,
+        avgChests: 18,
+        avgClearMinutes: 5.5,
+      },
+      woodland_mansion: {
+        evWeight: 1.2,
+        baseDropChance: 0.031,
+        avgChests: 16,
+        avgClearMinutes: 6.0,
+      },
+      bastion_remnant: {
+        evWeight: 1.35,
+        baseDropChance: 0.065,
+        avgChests: 10,
+        avgClearMinutes: 4.5,
+      },
+      desert_pyramid: {
+        evWeight: 0.9,
+        baseDropChance: 0.026,
+        avgChests: 4,
+        avgClearMinutes: 1.5,
+      },
+    },
+  };
+}
+
+export function toNetherCoords(pos: Coordinates): Coordinates {
+  return {
+    x: Math.trunc(pos.x / 8),
+    y: Math.max(128, pos.y),
+    z: Math.trunc(pos.z / 8),
+  };
+}
+
+export function toOverworldCoords(pos: Coordinates): Coordinates {
+  return {
+    x: pos.x * 8,
+    y: pos.y,
+    z: pos.z * 8,
+  };
+}
+
+export function toChunkCoords(x: number, z: number): { cx: number; cz: number } {
+  return {
+    cx: Math.floor(x / 16),
+    cz: Math.floor(z / 16),
+  };
+}
+
+export function computeChunkKey(x: number, z: number, dimension: Dimension): string {
+  const { cx, cz } = toChunkCoords(x, z);
+  return `${dimension}:${cx}:${cz}`;
+}
+
+/**
+ * Deterministic 32-bit FNV-1a hex digest used for version-stamp & chunk-terrain caching.
+ */
+export function computeChunkHash(params: {
+  seed: string;
+  versionTag: string;
+  dimension: Dimension;
+  x: number;
+  z: number;
+  structureType: StructureType;
+}): string {
+  const { cx, cz } = toChunkCoords(params.x, params.z);
+  const input = `${params.versionTag}|${params.seed}|${params.dimension}|${cx}|${cz}|${params.structureType}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function calculateDistance2D(a: Coordinates, b: Coordinates): number {
+  const dx = a.x - b.x;
+  const dz = a.z - b.z;
+  return Math.hypot(dx, dz);
+}
+
+export function resolveHighwayAxis(netherTarget: Coordinates): EvaluatedTarget['highwayAxis'] {
+  const ax = Math.abs(netherTarget.x);
+  const az = Math.abs(netherTarget.z);
+  if (Math.max(ax, az) < 120) return 'Direct';
+  const ratio = Math.min(ax, az) / Math.max(ax, az);
+  if (ax > az && ratio < 0.22) return 'X-axis';
+  if (az >= ax && ratio < 0.22) return 'Z-axis';
+  if (ratio > 0.72) return 'Diagonal';
+  return 'Direct';
+}
+
+export function computeTravelPlan(
+  fromOverworld: Coordinates,
+  target: StructureTarget,
+  config: PlannerConfig
+): {
+  overworldCoords: Coordinates;
+  netherCoords: Coordinates;
+  directDistance: number;
+  effectiveDistance: number;
+  highwayAxis: EvaluatedTarget['highwayAxis'];
+  estimatedTravelMinutes: number;
+} {
+  const overworldCoords =
+    target.dimension === 'overworld' ? target.coords : toOverworldCoords(target.coords);
+  const netherCoords =
+    target.dimension === 'nether' ? target.coords : toNetherCoords(target.coords);
+  const fromNether = toNetherCoords(fromOverworld);
+
+  const directDistance = calculateDistance2D(fromOverworld, overworldCoords);
+  const highwayAxis = resolveHighwayAxis(netherCoords);
+
+  const speedBps =
+    config.travelMode === 'elytra' && config.elytraFlyEnabled
+      ? ELYTRA_BLOCKS_PER_SEC
+      : WALKING_BLOCKS_PER_SEC;
+
+  // Nether roof/highway travel distance is measured in Nether blocks (8:1)
+  if (config.routing.preferNetherRoof || target.dimension === 'nether') {
+    const rawNetherDist = calculateDistance2D(fromNether, netherCoords);
+    let highwayBlocks = rawNetherDist;
+    let offHighwayBlocks = 0;
+
+    if (config.routing.useHighwayNetwork) {
+      const distToAxis = Math.min(Math.abs(netherCoords.x), Math.abs(netherCoords.z));
+      const distToDiag = Math.abs(Math.abs(netherCoords.x) - Math.abs(netherCoords.z)) / Math.SQRT2;
+      offHighwayBlocks = Math.min(distToAxis, distToDiag);
+      highwayBlocks = Math.max(0, rawNetherDist - offHighwayBlocks);
+    }
+
+    const portalOverheadBlocks = target.dimension === 'overworld' ? 140 : 60;
+    const weightedNether =
+      highwayBlocks / (config.routing.useHighwayNetwork ? HIGHWAY_SPEED_BONUS : 1) +
+      offHighwayBlocks * config.routing.highwayPenaltyFactor +
+      portalOverheadBlocks;
+
+    const effectiveDistance = Math.round(weightedNether);
+    const travelSec = effectiveDistance / speedBps;
+    return {
+      overworldCoords,
+      netherCoords,
+      directDistance: Math.round(directDistance),
+      effectiveDistance,
+      highwayAxis,
+      estimatedTravelMinutes: Math.max(0.2, travelSec / 60),
+    };
+  }
+
+  // Pure Overworld travel
+  const effectiveDistance = Math.round(directDistance);
+  const travelSec = effectiveDistance / speedBps;
+  return {
+    overworldCoords,
+    netherCoords,
+    directDistance: Math.round(directDistance),
+    effectiveDistance,
+    highwayAxis: 'Direct',
+    estimatedTravelMinutes: Math.max(0.2, travelSec / 60),
+  };
+}
+
+export function findActiveBlacklistEntry(
+  target: StructureTarget,
+  blacklist: BlacklistEntry[],
+  currentVersionTag: string,
+  now: number
+): BlacklistEntry | undefined {
+  const key = computeChunkKey(target.coords.x, target.coords.z, target.dimension);
+  const exact = blacklist.find((entry) => {
+    const matchesTarget = entry.targetId === target.id || entry.chunkKey === key;
+    if (!matchesTarget) return false;
+    if (entry.permanent) return true;
+    if (entry.expiresAt === null) return true;
+    return entry.expiresAt > now;
+  });
+
+  if (exact) return exact;
+
+  // Check for implicit chunk-hash collision with a different version entry
+  const hashMismatch = blacklist.find(
+    (entry) =>
+      entry.chunkKey === key &&
+      entry.versionTag !== currentVersionTag &&
+      (entry.permanent || (entry.expiresAt !== null && entry.expiresAt > now))
+  );
+
+  return hashMismatch;
+}
+
+export function evaluateTarget(
+  target: StructureTarget,
+  fromOverworld: Coordinates,
+  config: PlannerConfig,
+  blacklist: BlacklistEntry[],
+  now: number = Date.now()
+): EvaluatedTarget {
+  const chunkKey = computeChunkKey(target.coords.x, target.coords.z, target.dimension);
+  const weightCfg = config.weights[target.structureType];
+  const travel = computeTravelPlan(fromOverworld, target, config);
+
+  const chestCount = target.expectedChests > 0 ? target.expectedChests : weightCfg.avgChests;
+  const probAtLeastOne = 1 - Math.pow(1 - weightCfg.baseDropChance, chestCount);
+  const expectedGapples = chestCount * weightCfg.baseDropChance;
+  const evScore = Math.round(probAtLeastOne * weightCfg.evWeight * 1000) / 10;
+
+  const boundedMinutes = Math.max(0.5, config.routing.boundedScanSeconds / 60);
+  const estimatedClearMinutes = Math.min(weightCfg.avgClearMinutes, Math.max(weightCfg.avgClearMinutes * 0.6, boundedMinutes * 4));
+  const totalMinutes = Math.max(0.5, travel.estimatedTravelMinutes + estimatedClearMinutes);
+  const evPerHour = Math.round((evScore / totalMinutes) * 60 * 10) / 10;
+
+  const activeBlacklist = findActiveBlacklistEntry(target, blacklist, config.minecraftVersion, now);
+
+  let state: TargetState = 'queued';
+  if (target.foundCount && target.foundCount > 0) {
+    state = 'scanned_found';
+  } else if (activeBlacklist) {
+    if (activeBlacklist.reason === 'version_mismatch' || activeBlacklist.reason === 'chunk_hash_changed') {
+      state = 'version_mismatch';
+    } else if (activeBlacklist.permanent) {
+      state = 'blacklisted';
+    } else {
+      state = 'cooldown';
+    }
+  } else if (target.versionTag !== config.minecraftVersion) {
+    state = 'version_mismatch';
+  }
+
+  return {
+    target,
+    chunkKey,
+    overworldCoords: travel.overworldCoords,
+    netherCoords: travel.netherCoords,
+    directDistance: travel.directDistance,
+    effectiveDistance: travel.effectiveDistance,
+    highwayAxis: travel.highwayAxis,
+    estimatedTravelMinutes: Math.round(travel.estimatedTravelMinutes * 10) / 10,
+    estimatedClearMinutes: Math.round(estimatedClearMinutes * 10) / 10,
+    totalMinutes: Math.round(totalMinutes * 10) / 10,
+    evScore,
+    evPerHour,
+    expectedGapples: Math.round(expectedGapples * 100) / 100,
+    state,
+    activeBlacklist,
+  };
+}
+
+export function sortQueueByEV(
+  targets: StructureTarget[],
+  fromOverworld: Coordinates,
+  config: PlannerConfig,
+  blacklist: BlacklistEntry[],
+  now: number = Date.now()
+): EvaluatedTarget[] {
+  const rankOrder: Record<TargetState, number> = {
+    queued: 0,
+    scanned_found: 1,
+    cooldown: 2,
+    version_mismatch: 3,
+    blacklisted: 4,
+  };
+
+  return targets
+    .map((t) => evaluateTarget(t, fromOverworld, config, blacklist, now))
+    .sort((a, b) => {
+      if (rankOrder[a.state] !== rankOrder[b.state]) {
+        return rankOrder[a.state] - rankOrder[b.state];
+      }
+      return b.evPerHour - a.evPerHour;
+    });
+}
+
+export function buildGreedyRoute(
+  targets: StructureTarget[],
+  startOverworld: Coordinates,
+  config: PlannerConfig,
+  blacklist: BlacklistEntry[],
+  now: number = Date.now()
+): RouteStop[] {
+  const remaining = targets.filter((t) => {
+    const ev = evaluateTarget(t, startOverworld, config, blacklist, now);
+    return ev.state === 'queued';
+  });
+
+  const stops: RouteStop[] = [];
+  let cursor = { ...startOverworld };
+  let cumulativeMinutes = 0;
+  let cumulativeEv = 0;
+
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestEval = evaluateTarget(remaining[0], cursor, config, blacklist, now);
+
+    for (let i = 1; i < remaining.length; i++) {
+      const candidate = evaluateTarget(remaining[i], cursor, config, blacklist, now);
+      if (candidate.evPerHour > bestEval.evPerHour) {
+        bestEval = candidate;
+        bestIdx = i;
+      }
+    }
+
+    const fromCoords = { ...cursor };
+    cumulativeMinutes = Math.round((cumulativeMinutes + bestEval.totalMinutes) * 10) / 10;
+    cumulativeEv = Math.round((cumulativeEv + bestEval.expectedGapples) * 100) / 100;
+
+    stops.push({
+      order: stops.length + 1,
+      evaluated: bestEval,
+      legDistance: bestEval.effectiveDistance,
+      legMinutes: bestEval.totalMinutes,
+      cumulativeMinutes,
+      cumulativeEv,
+      fromCoords,
+    });
+
+    cursor = { ...bestEval.overworldCoords };
+    remaining.splice(bestIdx, 1);
+  }
+
+  return stops;
+}
+
+export function formatCoords(pos: Coordinates): string {
+  return `${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}`;
+}
+
+export function formatDuration(minutes: number): string {
+  if (minutes < 1) return `${Math.max(1, Math.round(minutes * 60))}s`;
+  const hrs = Math.floor(minutes / 60);
+  const mins = Math.round(minutes % 60);
+  if (hrs === 0) return `${mins}m`;
+  return `${hrs}h ${mins}m`;
+}
+
+export function validateTargetInput(input: {
+  label: string;
+  x: string;
+  y: string;
+  z: string;
+  expectedChests: string;
+  versionTag: string;
+  seed: string;
+}): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!input.label.trim()) {
+    errors.label = 'Enter a short name for this target.';
+  }
+  const x = Number(input.x);
+  const y = Number(input.y);
+  const z = Number(input.z);
+  if (input.x.trim() === '' || Number.isNaN(x) || !Number.isFinite(x)) {
+    errors.x = 'Enter a valid integer X coordinate.';
+  }
+  if (input.y.trim() === '' || Number.isNaN(y) || !Number.isFinite(y) || y < -64 || y > 320) {
+    errors.y = 'Y must be between -64 and 320.';
+  }
+  if (input.z.trim() === '' || Number.isNaN(z) || !Number.isFinite(z)) {
+    errors.z = 'Enter a valid integer Z coordinate.';
+  }
+  const chests = Number(input.expectedChests);
+  if (input.expectedChests.trim() === '' || Number.isNaN(chests) || chests < 1 || chests > 100) {
+    errors.expectedChests = 'Chests must be between 1 and 100.';
+  }
+  if (!input.versionTag.trim()) {
+    errors.versionTag = 'Specify a version tag (e.g. 1.21.11).';
+  }
+  if (!input.seed.trim()) {
+    errors.seed = 'World seed cannot be empty.';
+  }
+  return errors;
+}
+
+export function generateExportBundle(
+  targets: StructureTarget[],
+  blacklist: BlacklistEntry[],
+  config: PlannerConfig,
+  startOverworld: Coordinates,
+  now: number = Date.now()
+): ExportBundle {
+  const route = buildGreedyRoute(targets, startOverworld, config, blacklist, now);
+
+  const seedQueuePayload = {
+    schema: 'atlas-queue/v1',
+    loader: config.modLoader,
+    minecraftVersion: config.minecraftVersion,
+    worldSeed: config.worldSeed,
+    targetItem: config.targetItemId,
+    travelMode: config.travelMode,
+    elytraFlyEnabled: config.elytraFlyEnabled,
+    generatedAt: new Date(now).toISOString(),
+    startOverworld,
+    weights: config.weights,
+    queue: route.map((stop) => ({
+      order: stop.order,
+      id: stop.evaluated.target.id,
+      label: stop.evaluated.target.label,
+      structureType: stop.evaluated.target.structureType,
+      dimension: stop.evaluated.target.dimension,
+      versionTag: stop.evaluated.target.versionTag,
+      chunkKey: stop.evaluated.chunkKey,
+      chunkHash: stop.evaluated.target.chunkHash,
+      coords: stop.evaluated.target.coords,
+      netherCoords: stop.evaluated.netherCoords,
+      overworldCoords: stop.evaluated.overworldCoords,
+      highwayAxis: stop.evaluated.highwayAxis,
+      expectedChests: stop.evaluated.target.expectedChests,
+      evScore: stop.evaluated.evScore,
+      evPerHour: stop.evaluated.evPerHour,
+      expectedGapples: stop.evaluated.expectedGapples,
+      estimatedTravelMinutes: stop.evaluated.estimatedTravelMinutes,
+      estimatedClearMinutes: stop.evaluated.estimatedClearMinutes,
+    })),
+    blacklist: blacklist.map((b) => ({
+      chunkKey: b.chunkKey,
+      chunkHash: b.chunkHash,
+      versionTag: b.versionTag,
+      dimension: b.dimension,
+      coords: b.coords,
+      reason: b.reason,
+      permanent: b.permanent,
+      expiresAt: b.expiresAt ? new Date(b.expiresAt).toISOString() : null,
+      attempts: b.attempts,
+    })),
+  };
+
+  const cmdLines: string[] = [
+    `# Atlas Queue — Baritone route script (Fabric ${config.minecraftVersion})`,
+    `# Target item: ${config.targetItemId}`,
+    `# Open settings keybind: ${config.keybinds.openConfigLabel} (${config.keybinds.openConfigModifier} + ${config.keybinds.openConfigKey})`,
+    `# Collect & advance: ${config.stashing.autoCollectAndAdvance ? 'enabled' : 'disabled'}`,
+    `# Shulker stash: ${config.stashing.stashIntoEmptyShulker ? `enabled (${config.stashing.shulkerSlotCapacity} slots/box)` : 'disabled'}`,
+    `# Ender chest deposit: ${config.stashing.depositFullShulkerInEnderChest ? 'deposit full shulker if ender_chest in inventory' : 'disabled'}`,
+    `# Travel mode: ${config.travelMode}${config.elytraFlyEnabled ? ' (optional Meteor Elytra Fly profile)' : ' (default walking)'}`,
+    `# Nether roof routing: ${config.routing.preferNetherRoof ? `enabled (Y=${config.routing.netherRoofY})` : 'disabled'}`,
+    `# Rate limit: max ${config.stability.maxActionsPerSecond} actions/sec · min container delay ${config.stability.minContainerOpenDelayMs}ms`,
+    '',
+    '# Conservative Baritone defaults',
+    '#set allowBreak true',
+    '#set allowPlace true',
+    '#set chunkCaching true',
+    `#set maxFallHeightNoWater ${config.travelMode === 'elytra' ? 256 : 3}`,
+    '',
+  ];
+
+  for (const stop of route) {
+    const t = stop.evaluated.target;
+    const navCoords = config.routing.preferNetherRoof
+      ? stop.evaluated.netherCoords
+      : stop.evaluated.overworldCoords;
+    cmdLines.push(
+      `# ${stop.order}. ${t.label} [${STRUCTURE_META[t.structureType].name}] · EV ${stop.evaluated.evScore} (${stop.evaluated.evPerHour}/hr) · ${stop.evaluated.highwayAxis}`
+    );
+    cmdLines.push(
+      `#chunk-stamp ${stop.evaluated.chunkKey} hash=${t.chunkHash} ver=${t.versionTag} scan_limit=${config.routing.boundedScanSeconds}s`
+    );
+    cmdLines.push(
+      config.routing.preferNetherRoof
+        ? `#goto ${navCoords.x} ${config.routing.netherRoofY} ${navCoords.z}`
+        : `#goto ${navCoords.x} ${navCoords.y} ${navCoords.z}`
+    );
+    if (t.dimension === 'overworld' && config.routing.preferNetherRoof) {
+      cmdLines.push(`#portal-target overworld ${t.coords.x} ${t.coords.y} ${t.coords.z}`);
+    }
+    cmdLines.push('');
+  }
+
+  const modConfigPayload = {
+    modId: 'atlas_queue',
+    loader: 'fabric',
+    minecraftVersion: config.minecraftVersion,
+    targetItemId: config.targetItemId,
+    navigation: {
+      mode: config.travelMode,
+      defaultMode: 'walking',
+      baritoneEnabled: true,
+      meteorElytraFlyIntegration: config.elytraFlyEnabled
+        ? {
+            enabled: true,
+            cruisingAltitude: config.elytraProfile.cruisingAltitude,
+            highwaySnapRadius: config.elytraProfile.highwaySnapRadius,
+            autoLandOnArrival: config.elytraProfile.autoLandOnArrival,
+            rocketReserveMin: config.elytraProfile.rocketReserveMin,
+          }
+        : {
+            enabled: false,
+          },
+      netherRoofAware: config.routing.preferNetherRoof,
+      netherRoofY: config.routing.netherRoofY,
+      highwayAware: config.routing.useHighwayNetwork,
+      boundedScanSeconds: config.routing.boundedScanSeconds,
+      advanceImmediatelyOnEmpty: config.routing.advanceImmediatelyOnEmpty,
+    },
+    scanner: {
+      strictItemIdMatch: config.scanning.strictItemIdMatch,
+      matchIds: [config.targetItemId],
+      ignoreRenamedDecoys: config.scanning.ignoreRenamedDecoys,
+      sources: {
+        chests: config.scanning.scanChests,
+        barrelsAndShulkers: config.scanning.scanBarrelsAndShulkers,
+        hoppersAndMinecarts: config.scanning.scanHoppersAndMinecarts,
+        groundDrops: config.scanning.scanGroundDrops,
+      },
+      chunkHashCacheEnabled: config.scanning.cacheChunkHashes,
+    },
+    stashing: {
+      autoCollectAndAdvance: config.stashing.autoCollectAndAdvance,
+      stashIntoEmptyShulker: config.stashing.stashIntoEmptyShulker,
+      shulkerItemMatch: 'minecraft:*shulker_box',
+      shulkerSlotCapacity: config.stashing.shulkerSlotCapacity,
+      depositFullShulkerInEnderChest: config.stashing.depositFullShulkerInEnderChest,
+      enderChestItemId: 'minecraft:ender_chest',
+      requireEnderChestInInventory: config.stashing.requireEnderChestInInventory,
+      reclaimEnderChestAfterDeposit: config.stashing.reclaimEnderChestAfterDeposit,
+    },
+    keybinds: {
+      openConfig: {
+        label: config.keybinds.openConfigLabel,
+        modifier: config.keybinds.openConfigModifier,
+        key: config.keybinds.openConfigKey,
+      },
+    },
+    guards: {
+      maxActionsPerSecond: config.stability.maxActionsPerSecond,
+      minContainerOpenDelayMs: config.stability.minContainerOpenDelayMs,
+      pauseOnLowTps: config.stability.pauseOnLowTps,
+      minTpsThreshold: config.stability.minTpsThreshold,
+      autoRequeueOnDisconnect: config.stability.autoRequeueOnDisconnect,
+      reconnectBackoffSec: config.stability.reconnectBackoffSec,
+    },
+    failureCache: {
+      persistFile: 'config/atlas_queue/blacklist.json',
+      defaultCooldownHours: config.stability.defaultCooldownHours,
+      permanentOnVersionMismatch: config.stability.versionMismatchPermanent,
+    },
+  };
+
+  const fabricMetaPayload = {
+    schemaVersion: 1,
+    id: 'atlas_queue',
+    version: '1.0.0',
+    name: 'Atlas Queue',
+    description:
+      'Version-tagged structure seed queue runner for minecraft:enchanted_golden_apple hunts with chunk-hash failure caching and Baritone routing.',
+    environment: 'client',
+    entrypoints: {
+      client: ['com.atlasqueue.AtlasQueueClient'],
+    },
+    depends: {
+      fabricloader: '>=0.16.10',
+      minecraft: `~${config.minecraftVersion}`,
+      java: '>=21',
+      'fabric-api': '*',
+    },
+    suggests: {
+      baritone: '*',
+      'meteor-client': '*',
+    },
+  };
+
+  const csvHeader = [
+    'order',
+    'label',
+    'structure_type',
+    'dimension',
+    'x',
+    'y',
+    'z',
+    'nether_x',
+    'nether_z',
+    'version_tag',
+    'chunk_key',
+    'chunk_hash',
+    'expected_chests',
+    'ev_score',
+    'ev_per_hour',
+    'est_minutes',
+    'highway_axis',
+  ].join(',');
+
+  const csvRows = route.map((stop) => {
+    const e = stop.evaluated;
+    const t = e.target;
+    const escapedLabel = `"${t.label.replaceAll('"', '""')}"`;
+    return [
+      stop.order,
+      escapedLabel,
+      t.structureType,
+      t.dimension,
+      t.coords.x,
+      t.coords.y,
+      t.coords.z,
+      e.netherCoords.x,
+      e.netherCoords.z,
+      t.versionTag,
+      e.chunkKey,
+      t.chunkHash,
+      t.expectedChests,
+      e.evScore,
+      e.evPerHour,
+      e.totalMinutes,
+      e.highwayAxis,
+    ].join(',');
+  });
+
+  return {
+    seedQueueJson: JSON.stringify(seedQueuePayload, null, 2),
+    baritoneCommands: cmdLines.join('\n'),
+    modConfigJson: JSON.stringify(modConfigPayload, null, 2),
+    fabricMetaJson: JSON.stringify(fabricMetaPayload, null, 2),
+    csv: [csvHeader, ...csvRows].join('\n'),
+  };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Queue",
+  "description": "Version-tagged Minecraft structure seed queue, EV route planner, failure blacklist manager, and Baritone/Meteor export workbench for enchanted golden apple hunts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
