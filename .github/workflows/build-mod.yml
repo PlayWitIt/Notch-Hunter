@@ -1,11 +1,13 @@
-name: Build Fabric 1.21.11 Mod
+name: Build & Release Fabric 1.21.11 Mod
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+      - '!v*-build.*'
   pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -33,22 +35,30 @@ jobs:
       - name: Build Fabric 1.21.11 JAR
         run: gradle -p fabric-mod build --no-daemon
 
-      - name: Upload built mod JARs
+      - name: Collect production mod JAR
+        run: |
+          mkdir -p release-dist
+          find fabric-mod/build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar' -exec cp {} release-dist/ \;
+          ls -la release-dist
+          test -n "$(ls -A release-dist)"
+
+      - name: Upload built mod JAR artifact
         uses: actions/upload-artifact@v4
         with:
           name: atlas-queue-fabric-1.21.11
-          path: |
-            fabric-mod/build/libs/*.jar
-            !fabric-mod/build/libs/*-sources.jar
-            !fabric-mod/build/libs/*-dev.jar
+          path: release-dist/*.jar
 
-      - name: Publish GitHub Release JAR
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.0-build.{0}', github.run_number) }}
-          name: Atlas Queue Fabric 1.21.11 (${{ github.run_number }})
-          files: |
-            fabric-mod/build/libs/*.jar
-            !fabric-mod/build/libs/*-sources.jar
-            !fabric-mod/build/libs/*-dev.jar
+      - name: Publish GitHub Release with JAR
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            TAG="v1.0.0-build.${GITHUB_RUN_NUMBER}"
+          fi
+          gh release create "$TAG" release-dist/*.jar \
+            --target "${GITHUB_SHA}" \
+            --title "Atlas Queue Fabric 1.21.11 (${TAG})" \
+            --notes "Automated Fabric 1.21.11 release (Keybind: V, Mod Menu config screen, log-off entity/HP snapshot)." \
+            --latest || gh release upload "$TAG" release-dist/*.jar --clobber

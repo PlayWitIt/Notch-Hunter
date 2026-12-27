@@ -13,6 +13,7 @@ import org.lwjgl.glfw.GLFW;
 
 public class AtlasQueueClient implements ClientModInitializer {
     private static KeyBinding openConfigKey;
+    private static int snapshotTickCounter = 0;
 
     @Override
     public void onInitializeClient() {
@@ -28,6 +29,15 @@ public class AtlasQueueClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openConfigKey.wasPressed()) {
                 client.setScreen(new AtlasConfigScreen(client.currentScreen));
+            }
+            if (client.player != null && client.world != null) {
+                snapshotTickCounter++;
+                if (snapshotTickCounter >= 200) {
+                    snapshotTickCounter = 0;
+                    LogoutSnapshotTracker.captureNow(client, "periodic_backup");
+                }
+            } else {
+                snapshotTickCounter = 0;
             }
         });
 
