@@ -17,6 +17,8 @@ public class AtlasConfig {
     private static final Path CONFIG_DIR = FabricLoader.getInstance().getConfigDir().resolve("atlas_queue");
     private static final Path CONFIG_FILE = CONFIG_DIR.resolve("atlas-queue.json");
 
+    public String minecraftVersion = "1.21.11";
+    public String worldSeed = "-4172144997902289642";
     public String travelMode = "walking";
     public boolean elytraFlyEnabled = false;
     public boolean preferNetherRoof = true;
@@ -24,6 +26,10 @@ public class AtlasConfig {
     public boolean useHighwayNetwork = true;
     public int boundedScanSeconds = 45;
     public boolean advanceImmediatelyOnEmpty = true;
+
+    public boolean autoWalkAssist = false;
+    public boolean baritoneAutoDispatch = true;
+    public boolean hudEnabled = true;
 
     public boolean strictItemIdMatch = true;
     public boolean ignoreRenamedDecoys = true;
@@ -47,6 +53,8 @@ public class AtlasConfig {
     public int defaultCooldownHours = 72;
 
     public String openConfigKey = "key.keyboard.v";
+    public String toggleHuntKey = "key.keyboard.h";
+    public String nextTargetKey = "key.keyboard.n";
     public boolean modMenuEnabled = true;
 
     private static AtlasConfig instance;
@@ -55,6 +63,11 @@ public class AtlasConfig {
         if (instance == null) {
             instance = load();
         }
+        return instance;
+    }
+
+    public static AtlasConfig reload() {
+        instance = load();
         return instance;
     }
 

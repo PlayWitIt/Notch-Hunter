@@ -1,3 +1,5 @@
 {
-  "key.atlas_queue.open_config": "Open Atlas Queue Config"
+  "key.atlas_queue.open_config": "Open Atlas Queue & Hunt Config",
+  "key.atlas_queue.toggle_hunt": "Start / Pause Atlas Hunt",
+  "key.atlas_queue.next_target": "Skip / Next Atlas Target"
 }
