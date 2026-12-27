@@ -7,6 +7,7 @@ import {
   computeChunkKey,
   createDefaultConfig,
   evaluateTarget,
+  findSeedStructuresAroundOrigin,
   generateExportBundle,
   matchesConfigShortcut,
   sortNearbyActors,
@@ -216,6 +217,24 @@ test('logout snapshot sorts players first, assesses risk, and exports cleanly', 
   assert.equal(modCfg.logoutCapture.enabled, true);
   assert.equal(modCfg.logoutCapture.recordHealthLevels, true);
 });
+
+test('seed finder returns nearby high-EV structures around distant origins in manual mode', () => {
+  const origin = { x: 209320, y: 80, z: 209322 };
+  const nearby = findSeedStructuresAroundOrigin({
+    seed: '-4172144997902289642',
+    origin,
+    versionTag: '1.21.11',
+    maxResults: 12,
+  });
+  assert.ok(nearby.length >= 8);
+
+  const manualCfg = createDefaultConfig();
+  manualCfg.travelMode = 'manual';
+  const topEval = evaluateTarget(nearby[0], origin, manualCfg, []);
+  assert.ok(topEval.directDistance < 6000, 'closest seed targets must be near origin, not 24h away');
+  assert.ok(topEval.estimatedTravelMinutes < 5, 'manual mode travel ETA must be minutes, not hours');
+});
+
 
 
 

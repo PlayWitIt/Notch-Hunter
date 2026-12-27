@@ -5,7 +5,6 @@ import com.atlasqueue.config.AtlasConfigScreen;
 import com.atlasqueue.hunt.AtlasHudOverlay;
 import com.atlasqueue.hunt.AtlasHuntEngine;
 import com.atlasqueue.hunt.AtlasQueueManager;
-import com.atlasqueue.hunt.BaritoneBridge;
 import com.atlasqueue.snapshot.LogoutSnapshotTracker;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -46,14 +45,14 @@ public class AtlasQueueClient implements ClientModInitializer {
         toggleHuntKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.atlas_queue.toggle_hunt",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_UNKNOWN,
                 KeyBinding.Category.MISC
         ));
 
         nextTargetKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.atlas_queue.next_target",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_N,
+                GLFW.GLFW_KEY_COMMA,
                 KeyBinding.Category.MISC
         ));
 
@@ -99,8 +98,7 @@ public class AtlasQueueClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(
                 ClientCommandManager.literal("atlas")
                         .executes(ctx -> {
-                            MinecraftClient client = MinecraftClient.getInstance();
-                            printStatus(client);
+                            printStatus(MinecraftClient.getInstance());
                             return 1;
                         })
                         .then(ClientCommandManager.literal("start").executes(ctx -> {
@@ -119,16 +117,47 @@ public class AtlasQueueClient implements ClientModInitializer {
                             AtlasHuntEngine.nextTarget(MinecraftClient.getInstance(), false);
                             return 1;
                         }))
+                        .then(ClientCommandManager.literal("skip").executes(ctx -> {
+                            AtlasHuntEngine.nextTarget(MinecraftClient.getInstance(), true);
+                            return 1;
+                        }))
                         .then(ClientCommandManager.literal("blacklist").executes(ctx -> {
                             AtlasHuntEngine.nextTarget(MinecraftClient.getInstance(), true);
                             return 1;
                         }))
+                        .then(ClientCommandManager.literal("scan").executes(ctx -> {
+                            AtlasHuntEngine.rescanSeedAroundPlayer(MinecraftClient.getInstance(), true);
+                            return 1;
+                        }))
+                        .then(ClientCommandManager.literal("list").executes(ctx -> {
+                            AtlasHuntEngine.printTopWaypoints(MinecraftClient.getInstance());
+                            return 1;
+                        }))
+                        .then(ClientCommandManager.literal("waypoints").executes(ctx -> {
+                            AtlasHuntEngine.printTopWaypoints(MinecraftClient.getInstance());
+                            return 1;
+                        }))
+                        .then(ClientCommandManager.literal("seed")
+                                .then(ClientCommandManager.argument("seed", StringArgumentType.greedyString())
+                                        .executes(ctx -> {
+                                            AtlasConfig cfg = AtlasConfig.get();
+                                            cfg.worldSeed = StringArgumentType.getString(ctx, "seed").trim();
+                                            cfg.save();
+                                            AtlasHuntEngine.rescanSeedAroundPlayer(MinecraftClient.getInstance(), true);
+                                            return 1;
+                                        })))
+                        .then(ClientCommandManager.literal("mode")
+                                .then(ClientCommandManager.literal("manual").executes(ctx -> setMode("manual")))
+                                .then(ClientCommandManager.literal("baritone").executes(ctx -> setMode("baritone")))
+                                .then(ClientCommandManager.literal("autowalk").executes(ctx -> setMode("autowalk"))))
+                        .then(ClientCommandManager.literal("filter")
+                                .then(ClientCommandManager.literal("all").executes(ctx -> setFilter("all")))
+                                .then(ClientCommandManager.literal("cities").executes(ctx -> setFilter("ancient_city")))
+                                .then(ClientCommandManager.literal("bastions").executes(ctx -> setFilter("bastion_remnant")))
+                                .then(ClientCommandManager.literal("surface").executes(ctx -> setFilter("surface_fast"))))
                         .then(ClientCommandManager.literal("reset").executes(ctx -> {
                             AtlasQueueManager.resetAllTargetStates();
-                            AtlasHuntEngine.sendFeedback(
-                                    MinecraftClient.getInstance(),
-                                    Text.literal("[Atlas Queue] Reset cooldowns and found states.").formatted(Formatting.AQUA)
-                            );
+                            AtlasHuntEngine.rescanSeedAroundPlayer(MinecraftClient.getInstance(), false);
                             return 1;
                         }))
                         .then(ClientCommandManager.literal("reload").executes(ctx -> {
@@ -169,6 +198,26 @@ public class AtlasQueueClient implements ClientModInitializer {
         ));
     }
 
+    private static int setMode(String mode) {
+        AtlasConfig cfg = AtlasConfig.get();
+        cfg.navigationMode = mode;
+        cfg.baritoneAutoDispatch = "baritone".equals(mode);
+        cfg.autoWalkAssist = "autowalk".equals(mode);
+        cfg.save();
+        AtlasHuntEngine.sendFeedback(MinecraftClient.getInstance(), Text.literal(
+                "[Atlas Queue] Navigation mode set to: " + mode.toUpperCase()
+        ).formatted(Formatting.GREEN));
+        return 1;
+    }
+
+    private static int setFilter(String filter) {
+        AtlasConfig cfg = AtlasConfig.get();
+        cfg.structureFilter = filter;
+        cfg.save();
+        AtlasHuntEngine.rescanSeedAroundPlayer(MinecraftClient.getInstance(), AtlasHuntEngine.isRunning());
+        return 1;
+    }
+
     private static int addCommandTarget(int x, int y, int z, String label) {
         MinecraftClient client = MinecraftClient.getInstance();
         String dim = (client.world != null) ? AtlasHuntEngine.currentDimension(client.world) : "overworld";
@@ -184,14 +233,16 @@ public class AtlasQueueClient implements ClientModInitializer {
     private static void printStatus(MinecraftClient client) {
         AtlasConfig cfg = AtlasConfig.get();
         int remaining = AtlasQueueManager.countQueuedRemaining(cfg.minecraftVersion);
-        String baritoneStr = BaritoneBridge.isAvailable() ? "connected" : "not found";
         AtlasQueueManager.EvaluatedPick pick = AtlasHuntEngine.getActivePick();
         String targetMsg = pick != null
-                ? String.format("%s (%d, %d)", pick.target.label, pick.effectiveNavCoords.x, pick.effectiveNavCoords.z)
+                ? String.format("%s (%d, %d | %dm | ETA %s)",
+                pick.target.label, pick.effectiveNavCoords.x, pick.effectiveNavCoords.z,
+                AtlasHuntEngine.getLastDistanceBlocks(),
+                AtlasHuntEngine.formatEta(AtlasHuntEngine.getEtaSeconds()))
                 : "none";
         AtlasHuntEngine.sendFeedback(client, Text.literal(String.format(
-                "[Atlas Queue] State=%s | Target=%s | Queue=%d | Baritone=%s | Cmds: /atlas start|stop|next|add|reload",
-                AtlasHuntEngine.getState().name(), targetMsg, remaining, baritoneStr
+                "[Atlas Queue] Mode=%s | Seed=%s | Target=%s | Queue=%d | Cmds: /atlas seed|scan|start|list|next|mode manual",
+                cfg.navigationMode.toUpperCase(), cfg.worldSeed, targetMsg, remaining
         )).formatted(Formatting.AQUA));
     }
 }

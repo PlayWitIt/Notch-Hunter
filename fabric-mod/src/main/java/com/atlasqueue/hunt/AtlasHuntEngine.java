@@ -17,6 +17,9 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 
+import java.util.Collections;
+import java.util.List;
+
 public class AtlasHuntEngine {
     public enum HuntState {
         IDLE,
@@ -27,10 +30,15 @@ public class AtlasHuntEngine {
 
     private static HuntState state = HuntState.IDLE;
     private static AtlasQueueManager.EvaluatedPick activePick = null;
+    private static List<AtlasQueueManager.EvaluatedPick> upcomingPicks = Collections.emptyList();
     private static int scanTicksElapsed = 0;
     private static int foundInCurrentTarget = 0;
     private static int sessionApplesCollected = 0;
     private static int lastDistanceBlocks = 0;
+    private static double liveSpeedBps = 35.0;
+    private static double lastBearingDeltaDeg = 0.0;
+    private static double prevPlayerX = Double.NaN;
+    private static double prevPlayerZ = Double.NaN;
     private static long lastContainerActionMs = 0L;
     private static int lastOpenSyncId = -1;
     private static long containerOpenedAtMs = 0L;
@@ -49,18 +57,115 @@ public class AtlasHuntEngine {
         return activePick;
     }
 
+    public static List<AtlasQueueManager.EvaluatedPick> getUpcomingPicks() {
+        return upcomingPicks;
+    }
+
     public static int getLastDistanceBlocks() {
         return lastDistanceBlocks;
     }
 
+    public static double getLiveSpeedBps() {
+        return liveSpeedBps;
+    }
+
+    public static double getLastBearingDeltaDeg() {
+        return lastBearingDeltaDeg;
+    }
+
+    public static int getEtaSeconds() {
+        AtlasConfig cfg = AtlasConfig.get();
+        double baseSpeed = "manual".equals(cfg.navigationMode) || cfg.elytraFlyEnabled
+                ? Math.max(20.0, cfg.manualSpeedBps)
+                : 4.3;
+        double speed = liveSpeedBps > 6.0 ? Math.max(baseSpeed, liveSpeedBps) : baseSpeed;
+        return (int) Math.max(1, Math.round(lastDistanceBlocks / speed));
+    }
+
+    public static String formatEta(int totalSec) {
+        if (totalSec < 60) {
+            return totalSec + "s";
+        }
+        int mins = totalSec / 60;
+        int secs = totalSec % 60;
+        if (mins < 60) {
+            return mins + "m " + secs + "s";
+        }
+        return (mins / 60) + "h " + (mins % 60) + "m";
+    }
+
     public static int getScanSecondsRemaining() {
         int limit = Math.max(5, AtlasConfig.get().boundedScanSeconds);
-        int elapsedSec = scanTicksElapsed / 20;
-        return Math.max(0, limit - elapsedSec);
+        return Math.max(0, limit - (scanTicksElapsed / 20));
     }
 
     public static int getSessionApplesCollected() {
         return sessionApplesCollected;
+    }
+
+    public static void syncSingleplayerSeedIfPresent(MinecraftClient client) {
+        if (client != null && client.getServer() != null && client.getServer().getOverworld() != null) {
+            String spSeed = String.valueOf(client.getServer().getOverworld().getSeed());
+            AtlasConfig cfg = AtlasConfig.get();
+            if (!spSeed.equals(cfg.worldSeed)) {
+                cfg.worldSeed = spSeed;
+                cfg.save();
+            }
+        }
+    }
+
+    public static void rescanSeedAroundPlayer(MinecraftClient client, boolean startImmediately) {
+        if (client == null || client.player == null || client.world == null) {
+            return;
+        }
+        syncSingleplayerSeedIfPresent(client);
+        AtlasConfig cfg = AtlasConfig.get();
+        String dim = currentDimension(client.world);
+        int count = AtlasQueueManager.generateFromSeedAround(
+                client.player.getX(), client.player.getZ(), dim, cfg, true
+        );
+        upcomingPicks = AtlasQueueManager.getTopUpcoming(
+                client.player.getX(), client.player.getZ(), dim, cfg, 5
+        );
+        sendFeedback(client, Text.literal(String.format(
+                "[Atlas Queue] Scanned %d closest structures around you (Seed: %s).",
+                count, cfg.worldSeed
+        )).formatted(Formatting.AQUA));
+        if (startImmediately) {
+            startHunt(client);
+        } else {
+            printTopWaypoints(client);
+        }
+    }
+
+    public static void printTopWaypoints(MinecraftClient client) {
+        if (client == null || client.player == null || client.world == null) {
+            return;
+        }
+        AtlasConfig cfg = AtlasConfig.get();
+        String dim = currentDimension(client.world);
+        List<AtlasQueueManager.EvaluatedPick> list = AtlasQueueManager.getTopUpcoming(
+                client.player.getX(), client.player.getZ(), dim, cfg, 5
+        );
+        upcomingPicks = list;
+        if (list.isEmpty()) {
+            sendFeedback(client, Text.literal("[Atlas Queue] Queue empty. Click 'Scan Seed Near Me' or /atlas scan.")
+                    .formatted(Formatting.YELLOW));
+            return;
+        }
+        sendFeedback(client, Text.literal("=== Closest Enchanted Apple Targets (Seed: " + cfg.worldSeed + ") ===")
+                .formatted(Formatting.GOLD));
+        for (int i = 0; i < list.size(); i++) {
+            AtlasQueueManager.EvaluatedPick p = list.get(i);
+            AtlasQueueManager.Coords ow = p.target.getOverworldCoords();
+            AtlasQueueManager.Coords ne = p.target.getNetherCoords(cfg.netherRoofY);
+            int sec = (int) Math.max(1, Math.round(p.etaSeconds));
+            sendFeedback(client, Text.literal(String.format(
+                    "#%d %s | OW: %d %d %d | Nether: %d %d | %dm (~%s) | EV %.1f/hr",
+                    i + 1, p.target.label, ow.x, ow.y, ow.z, ne.x, ne.z,
+                    (int) Math.round(p.directDistance), formatEta(sec), p.evPerHour
+            )).formatted(i == 0 ? Formatting.GREEN : Formatting.WHITE));
+        }
     }
 
     public static void toggleHunt(MinecraftClient client) {
@@ -81,15 +186,17 @@ public class AtlasHuntEngine {
             return;
         }
 
+        syncSingleplayerSeedIfPresent(client);
         pendingResumeOnJoin = false;
         String dim = currentDimension(client.world);
-        AtlasQueueManager.EvaluatedPick pick = AtlasQueueManager.pickNextBest(
-                client.player.getX(), client.player.getZ(), dim, cfg
+        upcomingPicks = AtlasQueueManager.getTopUpcoming(
+                client.player.getX(), client.player.getZ(), dim, cfg, 5
         );
+        AtlasQueueManager.EvaluatedPick pick = upcomingPicks.isEmpty() ? null : upcomingPicks.get(0);
         if (pick == null) {
             state = HuntState.IDLE;
             activePick = null;
-            sendFeedback(client, Text.literal("[Atlas Queue] No eligible targets left in queue. Add targets or clear cooldowns.")
+            sendFeedback(client, Text.literal("[Atlas Queue] No eligible targets found. Try /atlas reset or change filter.")
                     .formatted(Formatting.YELLOW));
             return;
         }
@@ -98,18 +205,19 @@ public class AtlasHuntEngine {
         state = HuntState.TRAVELING;
         scanTicksElapsed = 0;
         foundInCurrentTarget = 0;
+        updateNavigationTelemetry(client, cfg, pick, dim);
         dispatchNavigation(client, cfg, pick, dim);
     }
 
     public static void pauseHunt(MinecraftClient client) {
         pendingResumeOnJoin = false;
         releaseAutoWalk(client);
-        if (AtlasConfig.get().baritoneAutoDispatch) {
+        if ("baritone".equals(AtlasConfig.get().navigationMode)) {
             BaritoneBridge.cancel();
         }
         if (isRunning()) {
             state = HuntState.PAUSED;
-            sendFeedback(client, Text.literal("[Atlas Queue] Hunt paused. Press H or /atlas start to resume.")
+            sendFeedback(client, Text.literal("[Atlas Queue] Hunt paused. Press V -> Start Hunt or /atlas start.")
                     .formatted(Formatting.GOLD));
         }
     }
@@ -117,7 +225,7 @@ public class AtlasHuntEngine {
     public static void stopHunt(MinecraftClient client) {
         pendingResumeOnJoin = false;
         releaseAutoWalk(client);
-        if (AtlasConfig.get().baritoneAutoDispatch) {
+        if ("baritone".equals(AtlasConfig.get().navigationMode)) {
             BaritoneBridge.cancel();
         }
         state = HuntState.IDLE;
@@ -128,13 +236,23 @@ public class AtlasHuntEngine {
     }
 
     public static void nextTarget(MinecraftClient client, boolean markEmptyCooldown) {
-        if (activePick != null && markEmptyCooldown) {
-            AtlasQueueManager.blacklistTarget(
-                    activePick.target,
-                    "empty_loot",
-                    false,
-                    AtlasConfig.get().defaultCooldownHours
-            );
+        if (activePick != null) {
+            if (markEmptyCooldown) {
+                AtlasQueueManager.blacklistTarget(
+                        activePick.target,
+                        "empty_loot",
+                        false,
+                        AtlasConfig.get().defaultCooldownHours
+                );
+            } else {
+                // Soft-skip this stop during current session cooldown
+                AtlasQueueManager.blacklistTarget(
+                        activePick.target,
+                        "skipped_manual",
+                        false,
+                        1
+                );
+            }
         }
         activePick = null;
         scanTicksElapsed = 0;
@@ -144,9 +262,11 @@ public class AtlasHuntEngine {
 
     public static void onDisconnect(MinecraftClient client) {
         releaseAutoWalk(client);
-        if (AtlasConfig.get().baritoneAutoDispatch) {
+        if ("baritone".equals(AtlasConfig.get().navigationMode)) {
             BaritoneBridge.cancel();
         }
+        prevPlayerX = Double.NaN;
+        prevPlayerZ = Double.NaN;
         if (isRunning()) {
             state = HuntState.PAUSED;
             pendingResumeOnJoin = AtlasConfig.get().autoRequeueOnDisconnect;
@@ -156,8 +276,22 @@ public class AtlasHuntEngine {
     public static void tick(MinecraftClient client) {
         if (client == null || client.player == null || client.world == null) {
             releaseAutoWalk(client);
+            prevPlayerX = Double.NaN;
+            prevPlayerZ = Double.NaN;
             return;
         }
+
+        // Track live player horizontal speed (blocks/sec)
+        double px = client.player.getX();
+        double pz = client.player.getZ();
+        if (!Double.isNaN(prevPlayerX)) {
+            double instantBps = Math.hypot(px - prevPlayerX, pz - prevPlayerZ) * 20.0;
+            if (instantBps < 120.0) {
+                liveSpeedBps = liveSpeedBps * 0.85 + instantBps * 0.15;
+            }
+        }
+        prevPlayerX = px;
+        prevPlayerZ = pz;
 
         if (pendingResumeOnJoin && state == HuntState.PAUSED) {
             pendingResumeOnJoin = false;
@@ -171,46 +305,66 @@ public class AtlasHuntEngine {
         }
 
         AtlasConfig cfg = AtlasConfig.get();
-        ClientPlayerEntity player = client.player;
         String dim = currentDimension(client.world);
-        AtlasQueueManager.Coords navCoords = resolveNavCoords(activePick.target, dim, cfg);
-
-        double dx = navCoords.x - player.getX();
-        double dz = navCoords.z - player.getZ();
-        double horizDist = Math.hypot(dx, dz);
-        lastDistanceBlocks = (int) Math.round(horizDist);
+        updateNavigationTelemetry(client, cfg, activePick, dim);
 
         scanOpenedContainers(client, cfg);
 
+        boolean isManual = "manual".equals(cfg.navigationMode);
+        AtlasQueueManager.Coords navCoords = resolveNavCoords(activePick.target, dim, cfg);
+        double dx = navCoords.x - client.player.getX();
+        double dz = navCoords.z - client.player.getZ();
+
         if (state == HuntState.TRAVELING) {
-            if (horizDist <= 48.0) {
+            if (lastDistanceBlocks <= 56) {
                 state = HuntState.SCANNING;
                 scanTicksElapsed = 0;
                 releaseAutoWalk(client);
-                if (cfg.baritoneAutoDispatch && BaritoneBridge.isAvailable()) {
+                if ("baritone".equals(cfg.navigationMode) && BaritoneBridge.isAvailable()) {
                     BaritoneBridge.cancel();
                 }
                 sendFeedback(client, Text.literal(String.format(
-                        "[Atlas Queue] Reached %s (%dm). Scanning chests for %ds...",
-                        activePick.target.label, lastDistanceBlocks, cfg.boundedScanSeconds
+                        "[Atlas Queue] Arrived at %s (%dm)! Loot chests; press [,] or /atlas next when done.",
+                        activePick.target.label, lastDistanceBlocks
                 )).formatted(Formatting.AQUA));
-            } else if (cfg.autoWalkAssist && client.currentScreen == null && !BaritoneBridge.isAvailable()) {
-                steerToward(client, player, dx, dz);
+            } else if ("autowalk".equals(cfg.navigationMode) && client.currentScreen == null) {
+                steerToward(client, client.player, dx, dz);
             } else {
                 releaseAutoWalk(client);
             }
         } else if (state == HuntState.SCANNING) {
             releaseAutoWalk(client);
             scanTicksElapsed++;
-            int limitTicks = Math.max(5, cfg.boundedScanSeconds) * 20;
-            if (scanTicksElapsed >= limitTicks && cfg.advanceImmediatelyOnEmpty && foundInCurrentTarget == 0) {
-                sendFeedback(client, Text.literal(String.format(
-                        "[Atlas Queue] Scan timer (%ds) elapsed with 0 apples at %s -> advancing.",
-                        cfg.boundedScanSeconds, activePick.target.label
-                )).formatted(Formatting.YELLOW));
-                nextTarget(client, true);
+            // In Manual Mode never abruptly skip while player is diving/looting an Ancient City or Bastion!
+            if (!isManual) {
+                int limitTicks = Math.max(5, cfg.boundedScanSeconds) * 20;
+                if (scanTicksElapsed >= limitTicks && cfg.advanceImmediatelyOnEmpty && foundInCurrentTarget == 0) {
+                    sendFeedback(client, Text.literal(String.format(
+                            "[Atlas Queue] Scan timer (%ds) elapsed with 0 apples at %s -> advancing.",
+                            cfg.boundedScanSeconds, activePick.target.label
+                    )).formatted(Formatting.YELLOW));
+                    nextTarget(client, true);
+                }
+            } else if (lastDistanceBlocks > 180) {
+                // Player flew onward past the structure -> advance automatically to next fastest target
+                nextTarget(client, foundInCurrentTarget == 0);
             }
         }
+    }
+
+    private static void updateNavigationTelemetry(
+            MinecraftClient client,
+            AtlasConfig cfg,
+            AtlasQueueManager.EvaluatedPick pick,
+            String dim
+    ) {
+        AtlasQueueManager.Coords navCoords = resolveNavCoords(pick.target, dim, cfg);
+        double dx = navCoords.x - client.player.getX();
+        double dz = navCoords.z - client.player.getZ();
+        lastDistanceBlocks = (int) Math.round(Math.hypot(dx, dz));
+
+        double targetYaw = Math.toDegrees(Math.atan2(dz, dx)) - 90.0;
+        lastBearingDeltaDeg = wrapDegrees((float) (targetYaw - client.player.getYaw()));
     }
 
     private static void dispatchNavigation(
@@ -220,39 +374,35 @@ public class AtlasHuntEngine {
             String playerDim
     ) {
         AtlasQueueManager.Coords nav = resolveNavCoords(pick.target, playerDim, cfg);
-        Integer goalY = ("nether".equals(playerDim) && cfg.preferNetherRoof && client.player.getY() >= 125.0)
-                ? cfg.netherRoofY
-                : null;
+        AtlasQueueManager.Coords ow = pick.target.getOverworldCoords();
+        AtlasQueueManager.Coords ne = pick.target.getNetherCoords(cfg.netherRoofY);
+
         boolean usedBaritone = false;
-        if (cfg.baritoneAutoDispatch && BaritoneBridge.isAvailable()) {
+        if ("baritone".equals(cfg.navigationMode) && BaritoneBridge.isAvailable()) {
+            Integer goalY = ("nether".equals(playerDim) && cfg.preferNetherRoof && client.player.getY() >= 125.0)
+                    ? cfg.netherRoofY
+                    : null;
             BaritoneBridge.applySafeSettings(cfg);
             usedBaritone = BaritoneBridge.gotoCoords(nav.x, goalY, nav.z);
         }
 
-        String navNote = usedBaritone
-                ? "Baritone #goto dispatched"
-                : (cfg.autoWalkAssist ? "Auto-walk steering active" : "Follow HUD / set Baritone #goto");
-
-        String portalHint = (!"nether".equals(playerDim) && cfg.preferNetherRoof && "nether".equals(pick.target.dimension))
-                ? " (Bastion in Nether!)"
-                : "";
+        int etaSec = (int) Math.max(2, Math.round(pick.etaSeconds));
+        String modeLabel = usedBaritone ? "Baritone #goto" : "MANUAL MODE";
 
         sendFeedback(client, Text.literal(String.format(
-                "[Atlas Queue] Hunt started -> %s [%d, %d] (%dm, EV %.1f/hr)%s | %s",
-                pick.target.label, nav.x, nav.z, (int) Math.round(pick.directDistance), pick.evPerHour, portalHint, navNote
+                "[Atlas %s] -> %s | Fly to OW: %d, %d, %d | Nether: %d, %d | %dm (~%s) | EV %.1f/hr",
+                modeLabel, pick.target.label, ow.x, ow.y, ow.z, ne.x, ne.z,
+                lastDistanceBlocks, formatEta(etaSec), pick.evPerHour
         )).formatted(Formatting.GREEN));
     }
 
-    private static AtlasQueueManager.Coords resolveNavCoords(
+    public static AtlasQueueManager.Coords resolveNavCoords(
             AtlasQueueManager.QueueTarget target,
             String playerDim,
             AtlasConfig cfg
     ) {
         if ("nether".equals(playerDim)) {
             return target.getNetherCoords(cfg.netherRoofY);
-        }
-        if ("nether".equals(target.dimension)) {
-            return target.getOverworldCoords();
         }
         return target.getOverworldCoords();
     }
@@ -314,8 +464,8 @@ public class AtlasHuntEngine {
             if (activePick != null) {
                 AtlasQueueManager.markFound(activePick.target, grabbedCount);
                 sendFeedback(client, Text.literal(String.format(
-                        "[Atlas Queue] Collected %dx enchanted golden apple from %s!",
-                        grabbedCount, activePick.target.label
+                        "[Atlas Queue] Grabbed %dx Enchanted Golden Apple from %s! (Session: %d)",
+                        grabbedCount, activePick.target.label, sessionApplesCollected
                 )).formatted(Formatting.GOLD));
             }
             return;

@@ -12,7 +12,7 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
     onChange({ ...config, [key]: value });
   }
 
-  function setTravelMode(mode: 'walking' | 'elytra') {
+  function setTravelMode(mode: 'manual' | 'walking' | 'elytra') {
     onChange({
       ...config,
       travelMode: mode,
@@ -188,7 +188,26 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
             )}
           </div>
 
-          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={() => setTravelMode('manual')}
+              aria-pressed={config.travelMode === 'manual'}
+              className={`p-4 text-left rounded-lg border transition-colors cursor-pointer ${
+                config.travelMode === 'manual'
+                  ? 'border-accent bg-accent-soft/40'
+                  : 'border-border-hairline bg-surface hover:border-border-strong'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-ink font-display">Manual mode</span>
+                <span className="text-xs font-medium text-accent">Guidance</span>
+              </div>
+              <p className="mt-1 text-xs text-ink-secondary leading-relaxed">
+                You fly or travel yourself using your own Elytra setup while Atlas Queue points you to the closest high-EV coordinates.
+              </p>
+            </button>
+
             <button
               type="button"
               onClick={() => setTravelMode('walking')}
@@ -220,7 +239,7 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-ink font-display">Elytra flight</span>
-                <span className="text-xs font-medium text-accent">Optional</span>
+                <span className="text-xs font-medium text-accent">Auto</span>
               </div>
               <p className="mt-1 text-xs text-ink-secondary leading-relaxed">
                 Meteor Client Elytra Fly profile (~30 blocks/s). Greatly reduces Nether highway travel ETAs with auto-land on arrival.

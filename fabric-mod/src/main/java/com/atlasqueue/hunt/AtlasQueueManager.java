@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -66,10 +67,10 @@ public class AtlasQueueManager {
             if (netherCoords != null) {
                 return new Coords(netherCoords.x, Math.max(roofY, netherCoords.y), netherCoords.z);
             }
-            if ("nether".equalsIgnoreCase(dimension)) {
+            if ("nether".equals(dimension)) {
                 return coords;
             }
-            return new Coords(coords.x / 8, Math.max(roofY, coords.y), coords.z / 8);
+            return new Coords(Math.floorDiv(coords.x, 8), Math.max(roofY, coords.y), Math.floorDiv(coords.z, 8));
         }
 
         public String getChunkKey() {
@@ -107,12 +108,17 @@ public class AtlasQueueManager {
         public final Coords effectiveNavCoords;
         public final double directDistance;
         public final double evPerHour;
+        public final double etaSeconds;
 
-        public EvaluatedPick(QueueTarget target, Coords effectiveNavCoords, double directDistance, double evPerHour) {
+        public EvaluatedPick(
+                QueueTarget target, Coords effectiveNavCoords,
+                double directDistance, double evPerHour, double etaSeconds
+        ) {
             this.target = target;
             this.effectiveNavCoords = effectiveNavCoords;
             this.directDistance = directDistance;
             this.evPerHour = evPerHour;
+            this.etaSeconds = etaSeconds;
         }
     }
 
@@ -147,6 +153,11 @@ public class AtlasQueueManager {
                             if (t.versionTag == null || t.versionTag.isBlank()) {
                                 t.versionTag = cfg.minecraftVersion;
                             }
+                            // Drop legacy far-from-player dummy targets unless user-marked
+                            if (t.id.startsWith("seed-") && Math.hypot(t.coords.x, t.coords.z) < 6000) {
+                                // Replaced lazily at player position on first pick/scan
+                                continue;
+                            }
                             targets.add(t);
                         }
                     }
@@ -155,7 +166,7 @@ public class AtlasQueueManager {
                     blacklist.addAll(payload.blacklist);
                 }
             } catch (Exception e) {
-                LOGGER.warn("Failed to parse seed-queue.json; loading starter queue.", e);
+                LOGGER.warn("Failed to parse seed-queue.json.", e);
             }
         }
 
@@ -175,11 +186,6 @@ public class AtlasQueueManager {
             }
         }
 
-        if (targets.isEmpty()) {
-            seedStarterTargets(cfg.minecraftVersion);
-            saveQueue();
-        }
-
         loaded = true;
     }
 
@@ -195,28 +201,37 @@ public class AtlasQueueManager {
         return false;
     }
 
-    private static void seedStarterTargets(String version) {
-        targets.add(makeTarget("seed-ancient-west", "Deep Dark Basin", "ancient_city", "overworld", -1480, -48, 2120, 18, version));
-        targets.add(makeTarget("seed-bastion-north", "Treasure Bastion North", "bastion_remnant", "nether", 280, 64, -520, 12, version));
-        targets.add(makeTarget("seed-mansion-east", "Pale Oak Ridge", "woodland_mansion", "overworld", 4240, 74, -1840, 16, version));
-        targets.add(makeTarget("seed-pyramid-south", "Dune Temple Alpha", "desert_pyramid", "overworld", 860, 66, 1340, 4, version));
-        targets.add(makeTarget("seed-ancient-deep", "Silent Citadel South", "ancient_city", "overworld", 3120, -44, 3480, 20, version));
-        targets.add(makeTarget("seed-bastion-west", "Basalt Vault", "bastion_remnant", "nether", -490, 58, 190, 10, version));
-    }
-
-    private static QueueTarget makeTarget(
-            String id, String label, String type, String dim,
-            int x, int y, int z, int chests, String version
+    public static synchronized int generateFromSeedAround(
+            double playerX, double playerZ, String currentDim, AtlasConfig cfg, boolean replaceSeedTargets
     ) {
-        QueueTarget t = new QueueTarget();
-        t.id = id;
-        t.label = label;
-        t.structureType = type;
-        t.dimension = dim;
-        t.coords = new Coords(x, y, z);
-        t.expectedChests = chests;
-        t.versionTag = version;
-        return t;
+        ensureLoaded();
+        int owX = "nether".equals(currentDim) ? (int) Math.round(playerX * 8.0) : (int) Math.round(playerX);
+        int owZ = "nether".equals(currentDim) ? (int) Math.round(playerZ * 8.0) : (int) Math.round(playerZ);
+
+        if (replaceSeedTargets) {
+            targets.removeIf(t -> t.id != null && t.id.startsWith("seed-"));
+        }
+
+        List<AtlasQueueManager.QueueTarget> generated = StructureSeedFinder.findNearestTargets(
+                cfg.worldSeed, owX, owZ, cfg, 24
+        );
+
+        int added = 0;
+        for (QueueTarget g : generated) {
+            boolean exists = false;
+            for (QueueTarget existing : targets) {
+                if (g.id.equals(existing.id) || g.getChunkKey().equals(existing.getChunkKey())) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                targets.add(g);
+                added++;
+            }
+        }
+        saveQueue();
+        return added;
     }
 
     public static synchronized QueueTarget addTarget(
@@ -225,18 +240,17 @@ public class AtlasQueueManager {
     ) {
         ensureLoaded();
         AtlasConfig cfg = AtlasConfig.get();
-        QueueTarget target = makeTarget(
-                "user-" + UUID.randomUUID().toString().substring(0, 8),
-                label,
-                structureType,
-                dimension,
-                x, y, z,
-                Math.max(1, expectedChests),
-                cfg.minecraftVersion
-        );
-        targets.add(0, target);
+        QueueTarget t = new QueueTarget();
+        t.id = "user-" + UUID.randomUUID().toString().substring(0, 8);
+        t.label = label;
+        t.structureType = structureType;
+        t.dimension = dimension;
+        t.coords = new Coords(x, y, z);
+        t.expectedChests = Math.max(1, expectedChests);
+        t.versionTag = cfg.minecraftVersion;
+        targets.add(0, t);
         saveQueue();
-        return target;
+        return t;
     }
 
     public static synchronized List<QueueTarget> getAllTargets() {
@@ -259,74 +273,118 @@ public class AtlasQueueManager {
     public static synchronized EvaluatedPick pickNextBest(
             double playerX, double playerZ, String currentDim, AtlasConfig cfg
     ) {
+        List<EvaluatedPick> ranked = getTopUpcoming(playerX, playerZ, currentDim, cfg, 1);
+        return ranked.isEmpty() ? null : ranked.get(0);
+    }
+
+    public static synchronized List<EvaluatedPick> getTopUpcoming(
+            double playerX, double playerZ, String currentDim, AtlasConfig cfg, int limit
+    ) {
         ensureLoaded();
         long now = System.currentTimeMillis();
 
-        int playerOverworldX = "nether".equals(currentDim) ? (int) Math.round(playerX * 8.0) : (int) Math.round(playerX);
-        int playerOverworldZ = "nether".equals(currentDim) ? (int) Math.round(playerZ * 8.0) : (int) Math.round(playerZ);
-        int playerNetherX = "nether".equals(currentDim) ? (int) Math.round(playerX) : (int) Math.round(playerX / 8.0);
-        int playerNetherZ = "nether".equals(currentDim) ? (int) Math.round(playerZ) : (int) Math.round(playerZ / 8.0);
+        int owX = "nether".equals(currentDim) ? (int) Math.round(playerX * 8.0) : (int) Math.round(playerX);
+        int owZ = "nether".equals(currentDim) ? (int) Math.round(playerZ * 8.0) : (int) Math.round(playerZ);
+        int neX = "nether".equals(currentDim) ? (int) Math.round(playerX) : Math.floorDiv(owX, 8);
+        int neZ = "nether".equals(currentDim) ? (int) Math.round(playerZ) : Math.floorDiv(owZ, 8);
 
-        double speedBps = ("elytra".equals(cfg.travelMode) && cfg.elytraFlyEnabled) ? 30.0 : 4.3;
-
-        EvaluatedPick best = null;
+        // Ensure we have seed-derived targets reasonably near the player's actual location
+        boolean hasNearTarget = false;
         for (QueueTarget t : targets) {
             if (!isEligible(t, cfg.minecraftVersion, now)) {
+                continue;
+            }
+            if (!matchesFilter(t, cfg.structureFilter)) {
+                continue;
+            }
+            Coords ow = t.getOverworldCoords();
+            if (Math.hypot(ow.x - owX, ow.z - owZ) <= 25000.0) {
+                hasNearTarget = true;
+                break;
+            }
+        }
+        if (!hasNearTarget) {
+            generateFromSeedAround(playerX, playerZ, currentDim, cfg, true);
+        }
+
+        double speedBps = ("manual".equals(cfg.navigationMode) || ("elytra".equals(cfg.travelMode) && cfg.elytraFlyEnabled))
+                ? Math.max(20.0, cfg.manualSpeedBps)
+                : 4.3;
+
+        List<EvaluatedPick> ranked = new ArrayList<>();
+        for (QueueTarget t : targets) {
+            if (!isEligible(t, cfg.minecraftVersion, now) || !matchesFilter(t, cfg.structureFilter)) {
                 continue;
             }
 
             Coords overworld = t.getOverworldCoords();
             Coords nether = t.getNetherCoords(cfg.netherRoofY);
             Coords navTarget;
-            double navDist;
+            double directDist;
+            double travelDistEffective;
 
             if ("nether".equals(currentDim)) {
                 navTarget = nether;
-                navDist = Math.hypot(navTarget.x - playerNetherX, navTarget.z - playerNetherZ);
-            } else if (cfg.preferNetherRoof || "nether".equals(t.dimension)) {
-                navTarget = "nether".equals(t.dimension) ? nether : overworld;
-                navDist = Math.hypot(nether.x - playerNetherX, nether.z - playerNetherZ)
-                        + ("overworld".equals(t.dimension) ? 140.0 : 60.0);
+                directDist = Math.hypot(navTarget.x - neX, navTarget.z - neZ);
+                travelDistEffective = directDist;
+            } else if ("nether".equals(t.dimension)) {
+                navTarget = nether;
+                directDist = Math.hypot(overworld.x - owX, overworld.z - owZ);
+                travelDistEffective = Math.hypot(nether.x - neX, nether.z - neZ) + 40.0;
             } else {
                 navTarget = overworld;
-                navDist = Math.hypot(overworld.x - playerOverworldX, overworld.z - playerOverworldZ);
+                directDist = Math.hypot(overworld.x - owX, overworld.z - owZ);
+                travelDistEffective = directDist;
             }
 
             double dropChance = switch (t.structureType) {
                 case "ancient_city" -> 0.084;
                 case "bastion_remnant" -> 0.065;
                 case "woodland_mansion" -> 0.031;
-                default -> 0.026;
+                case "desert_pyramid" -> 0.026;
+                default -> 0.015;
             };
             double weight = switch (t.structureType) {
-                case "ancient_city" -> 1.45;
+                case "ancient_city" -> 1.5;
                 case "bastion_remnant" -> 1.35;
-                case "woodland_mansion" -> 1.20;
-                default -> 0.90;
+                case "woodland_mansion" -> 1.15;
+                case "desert_pyramid" -> 1.0;
+                default -> 0.9;
             };
             double clearMins = switch (t.structureType) {
-                case "ancient_city" -> 5.5;
-                case "bastion_remnant" -> 4.5;
-                case "woodland_mansion" -> 6.0;
-                default -> 1.5;
+                case "ancient_city" -> 3.0;
+                case "bastion_remnant" -> 2.5;
+                case "woodland_mansion" -> 4.0;
+                case "desert_pyramid" -> 0.5;
+                default -> 0.25;
             };
 
-            int chests = t.expectedChests > 0 ? t.expectedChests : 8;
+            int chests = t.expectedChests > 0 ? t.expectedChests : 6;
             double evScore = (1.0 - Math.pow(1.0 - dropChance, chests)) * weight * 100.0;
-            double travelMins = Math.max(0.2, (navDist / speedBps) / 60.0);
-            double totalMins = Math.max(0.5, travelMins + clearMins);
+            double etaSec = Math.max(2.0, travelDistEffective / speedBps);
+            double totalMins = Math.max(0.25, (etaSec / 60.0) + clearMins);
             double evPerHour = Math.round((evScore / totalMins) * 600.0) / 10.0;
 
-            double directDist = Math.hypot(overworld.x - playerOverworldX, overworld.z - playerOverworldZ);
-            if ("nether".equals(currentDim)) {
-                directDist = Math.hypot(nether.x - playerNetherX, nether.z - playerNetherZ);
-            }
-
-            if (best == null || evPerHour > best.evPerHour) {
-                best = new EvaluatedPick(t, navTarget, directDist, evPerHour);
-            }
+            ranked.add(new EvaluatedPick(t, navTarget, directDist, evPerHour, etaSec));
         }
-        return best;
+
+        ranked.sort(Comparator.comparingDouble((EvaluatedPick p) -> p.evPerHour).reversed());
+        if (ranked.size() > limit) {
+            return new ArrayList<>(ranked.subList(0, limit));
+        }
+        return ranked;
+    }
+
+    private static boolean matchesFilter(QueueTarget t, String filter) {
+        if (filter == null || filter.isBlank() || "all".equals(filter)) {
+            return true;
+        }
+        return switch (filter) {
+            case "ancient_city" -> "ancient_city".equals(t.structureType);
+            case "bastion_remnant" -> "bastion_remnant".equals(t.structureType);
+            case "surface_fast" -> "desert_pyramid".equals(t.structureType) || "ruined_portal".equals(t.structureType);
+            default -> true;
+        };
     }
 
     private static boolean isEligible(QueueTarget t, String versionTag, long now) {

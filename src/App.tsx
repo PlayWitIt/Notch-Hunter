@@ -20,6 +20,7 @@ import { AddTargetModal, BlacklistModal } from './components/TargetModal';
 import {
   buildGreedyRoute,
   createDefaultConfig,
+  findSeedStructuresAroundOrigin,
   generateExportBundle,
   matchesConfigShortcut,
   sortQueueByEV,
@@ -324,7 +325,7 @@ export default function App() {
     flashNotice('Target deleted');
   }
 
-  function handleSwitchTravelMode(mode: 'walking' | 'elytra') {
+  function handleSwitchTravelMode(mode: 'manual' | 'walking' | 'elytra') {
     setState((prev) => ({
       ...prev,
       config: {
@@ -333,6 +334,22 @@ export default function App() {
         elytraFlyEnabled: mode === 'elytra',
       },
     }));
+  }
+
+  function handleScanSeedAroundOrigin() {
+    const generated = findSeedStructuresAroundOrigin({
+      seed: state.config.worldSeed,
+      origin: state.startCoords,
+      versionTag: state.config.minecraftVersion,
+      maxResults: 16,
+    });
+    setState((prev) => ({
+      ...prev,
+      targets: generated,
+    }));
+    flashNotice(
+      `Generated ${generated.length} closest seed targets near (${state.startCoords.x}, ${state.startCoords.z})`
+    );
   }
 
   function handleImportQueueJson(rawJson: string): { ok: boolean; message: string } {
@@ -446,7 +463,12 @@ export default function App() {
         <div className="p-4 border-t border-border-hairline text-xs text-ink-secondary space-y-1">
           <p className="font-medium text-ink">Fabric {state.config.minecraftVersion}</p>
           <p className="font-mono text-ink-muted truncate tabular-nums">
-            Mode: {state.config.travelMode === 'elytra' ? 'Elytra fly' : 'Walking (default)'}
+            Mode:{' '}
+            {state.config.travelMode === 'manual'
+              ? 'Manual mode'
+              : state.config.travelMode === 'elytra'
+              ? 'Elytra fly'
+              : 'Walking (default)'}
           </p>
           <p className="font-mono text-ink-muted truncate">
             Settings: {state.config.keybinds.openConfigLabel || 'V'}
@@ -571,6 +593,7 @@ export default function App() {
               onRestoreTarget={handleRestoreTarget}
               onDeleteTarget={handleDeleteTarget}
               onSwitchTravelMode={handleSwitchTravelMode}
+              onScanSeedNearOrigin={handleScanSeedAroundOrigin}
               onNavigateToMap={(id) => {
                 setSelectedMapTargetId(id);
                 setActiveView('map');

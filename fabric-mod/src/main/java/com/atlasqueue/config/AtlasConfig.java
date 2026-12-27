@@ -19,8 +19,15 @@ public class AtlasConfig {
 
     public String minecraftVersion = "1.21.11";
     public String worldSeed = "-4172144997902289642";
-    public String travelMode = "walking";
-    public boolean elytraFlyEnabled = false;
+
+    // "manual" (default: HUD bearing + exact OW/Nether coords, zero movement interference),
+    // "baritone" (#goto dispatch), or "autowalk"
+    public String navigationMode = "manual";
+    public String structureFilter = "all";
+    public String travelMode = "elytra";
+    public boolean elytraFlyEnabled = true;
+    public double manualSpeedBps = 35.0;
+
     public boolean preferNetherRoof = true;
     public int netherRoofY = 128;
     public boolean useHighwayNetwork = true;
@@ -28,7 +35,7 @@ public class AtlasConfig {
     public boolean advanceImmediatelyOnEmpty = true;
 
     public boolean autoWalkAssist = false;
-    public boolean baritoneAutoDispatch = true;
+    public boolean baritoneAutoDispatch = false;
     public boolean hudEnabled = true;
 
     public boolean strictItemIdMatch = true;
@@ -53,8 +60,8 @@ public class AtlasConfig {
     public int defaultCooldownHours = 72;
 
     public String openConfigKey = "key.keyboard.v";
-    public String toggleHuntKey = "key.keyboard.h";
-    public String nextTargetKey = "key.keyboard.n";
+    public String toggleHuntKey = "";
+    public String nextTargetKey = "key.keyboard.comma";
     public boolean modMenuEnabled = true;
 
     private static AtlasConfig instance;
@@ -77,6 +84,15 @@ public class AtlasConfig {
                 String json = Files.readString(CONFIG_FILE, StandardCharsets.UTF_8);
                 AtlasConfig loaded = GSON.fromJson(json, AtlasConfig.class);
                 if (loaded != null) {
+                    if (loaded.navigationMode == null || loaded.navigationMode.isBlank()) {
+                        loaded.navigationMode = "manual";
+                    }
+                    if (loaded.structureFilter == null || loaded.structureFilter.isBlank()) {
+                        loaded.structureFilter = "all";
+                    }
+                    if (loaded.manualSpeedBps <= 0) {
+                        loaded.manualSpeedBps = 35.0;
+                    }
                     return loaded;
                 }
             } catch (Exception e) {

@@ -62,6 +62,7 @@ export const FAILURE_REASON_LABELS: Record<FailureReason, string> = {
 
 export const WALKING_BLOCKS_PER_SEC = 4.3;
 export const ELYTRA_BLOCKS_PER_SEC = 30.0;
+export const MANUAL_BLOCKS_PER_SEC = 35.0;
 export const HIGHWAY_SPEED_BONUS = 1.18;
 
 export function createDefaultConfig(): PlannerConfig {
@@ -251,7 +252,9 @@ export function computeTravelPlan(
   const highwayAxis = resolveHighwayAxis(netherCoords);
 
   const speedBps =
-    config.travelMode === 'elytra' && config.elytraFlyEnabled
+    config.travelMode === 'manual'
+      ? MANUAL_BLOCKS_PER_SEC
+      : config.travelMode === 'elytra' && config.elytraFlyEnabled
       ? ELYTRA_BLOCKS_PER_SEC
       : WALKING_BLOCKS_PER_SEC;
 
@@ -935,4 +938,196 @@ export function generateExportBundle(
     fabricMetaJson: JSON.stringify(fabricMetaPayload, null, 2),
     csv: [csvHeader, ...csvRows].join('\n'),
   };
+}
+
+const LCG_MULT = 0x5deece66dn;
+const LCG_ADD = 0xbn;
+const LCG_MASK = (1n << 48n) - 1n;
+
+function parseSeedBigInt(rawSeed: string): bigint {
+  const trimmed = rawSeed.trim();
+  if (!trimmed) return -4172144997902289642n;
+  if (/^-?\d+$/.test(trimmed)) {
+    return BigInt.asIntN(64, BigInt(trimmed));
+  }
+  let hash = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    hash = (Math.imul(31, hash) + trimmed.charCodeAt(i)) | 0;
+  }
+  return BigInt(hash);
+}
+
+function lcgNextInt(stateRef: { s: bigint }, bound: number): number {
+  const b = BigInt(bound);
+  if ((bound & (bound - 1)) === 0) {
+    stateRef.s = (stateRef.s * LCG_MULT + LCG_ADD) & LCG_MASK;
+    return Number((b * (stateRef.s >> 17n)) >> 31n);
+  }
+  let bits = 0;
+  let val = 0;
+  do {
+    stateRef.s = (stateRef.s * LCG_MULT + LCG_ADD) & LCG_MASK;
+    bits = Number(stateRef.s >> 17n);
+    val = bits % bound;
+  } while (bits - val + (bound - 1) < 0);
+  return val;
+}
+
+export function findSeedStructuresAroundOrigin(params: {
+  seed: string;
+  origin: Coordinates;
+  versionTag: string;
+  maxResults?: number;
+}): StructureTarget[] {
+  const worldSeed = parseSeedBigInt(params.seed);
+  const maxResults = params.maxResults ?? 16;
+
+  const specs: {
+    structureType: StructureType;
+    labelPrefix: string;
+    dimension: Dimension;
+    spacing: number;
+    separation: number;
+    salt: bigint;
+    triangular: boolean;
+    bastionFilter: boolean;
+    defaultY: number;
+    expectedChests: number;
+    weight: number;
+  }[] = [
+    {
+      structureType: 'ancient_city',
+      labelPrefix: 'Ancient City',
+      dimension: 'overworld',
+      spacing: 24,
+      separation: 8,
+      salt: 20083232n,
+      triangular: false,
+      bastionFilter: false,
+      defaultY: -51,
+      expectedChests: 18,
+      weight: 1.45,
+    },
+    {
+      structureType: 'bastion_remnant',
+      labelPrefix: 'Bastion Remnant',
+      dimension: 'nether',
+      spacing: 27,
+      separation: 4,
+      salt: 30084232n,
+      triangular: false,
+      bastionFilter: true,
+      defaultY: 64,
+      expectedChests: 10,
+      weight: 1.35,
+    },
+    {
+      structureType: 'desert_pyramid',
+      labelPrefix: 'Desert Pyramid',
+      dimension: 'overworld',
+      spacing: 32,
+      separation: 8,
+      salt: 14357617n,
+      triangular: false,
+      bastionFilter: false,
+      defaultY: 68,
+      expectedChests: 4,
+      weight: 0.9,
+    },
+    {
+      structureType: 'woodland_mansion',
+      labelPrefix: 'Woodland Mansion',
+      dimension: 'overworld',
+      spacing: 80,
+      separation: 20,
+      salt: 10387319n,
+      triangular: true,
+      bastionFilter: false,
+      defaultY: 74,
+      expectedChests: 16,
+      weight: 1.2,
+    },
+  ];
+
+  const scored: { target: StructureTarget; score: number }[] = [];
+  const seen = new Set<string>();
+
+  for (const spec of specs) {
+    const refX = spec.dimension === 'nether' ? Math.floor(params.origin.x / 8) : params.origin.x;
+    const refZ = spec.dimension === 'nether' ? Math.floor(params.origin.z / 8) : params.origin.z;
+    const cChunkX = Math.floor(refX / 16);
+    const cChunkZ = Math.floor(refZ / 16);
+    const cRegX = Math.floor(cChunkX / spec.spacing);
+    const cRegZ = Math.floor(cChunkZ / spec.spacing);
+    const rad = spec.structureType === 'woodland_mansion' ? 1 : 2;
+    const range = spec.spacing - spec.separation;
+
+    for (let rx = cRegX - rad; rx <= cRegX + rad; rx++) {
+      for (let rz = cRegZ - rad; rz <= cRegZ + rad; rz++) {
+        const regSeed = BigInt.asIntN(
+          64,
+          BigInt(rx) * 341873128712n + BigInt(rz) * 132897987541n + worldSeed + spec.salt
+        );
+        const rng = { s: (regSeed ^ LCG_MULT) & LCG_MASK };
+        const offX = spec.triangular
+          ? Math.trunc((lcgNextInt(rng, range) + lcgNextInt(rng, range)) / 2)
+          : lcgNextInt(rng, range);
+        const offZ = spec.triangular
+          ? Math.trunc((lcgNextInt(rng, range) + lcgNextInt(rng, range)) / 2)
+          : lcgNextInt(rng, range);
+
+        const chunkX = rx * spec.spacing + offX;
+        const chunkZ = rz * spec.spacing + offZ;
+
+        if (spec.bastionFilter) {
+          const mix = BigInt.asIntN(
+            64,
+            BigInt(chunkX) * 341873128712n ^ (BigInt(chunkZ) * 132897987541n)
+          );
+          const carverSeed = BigInt.asIntN(64, worldSeed ^ mix);
+          rng.s = (carverSeed ^ LCG_MULT) & LCG_MASK;
+          if (lcgNextInt(rng, 5) < 2) continue;
+        }
+
+        const key = `${spec.structureType}:${chunkX}:${chunkZ}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const bx = chunkX * 16 + 8;
+        const bz = chunkZ * 16 + 8;
+        const dist = Math.hypot(bx - refX, bz - refZ);
+        const minutes = Math.max(0.2, dist / MANUAL_BLOCKS_PER_SEC / 60 + 2);
+        const score = (spec.expectedChests * spec.weight) / minutes;
+
+        scored.push({
+          score,
+          target: {
+            id: `seed-${spec.structureType}-${chunkX}_${chunkZ}`,
+            label: `${spec.labelPrefix} (${chunkX}, ${chunkZ})`,
+            structureType: spec.structureType,
+            dimension: spec.dimension,
+            coords: { x: bx, y: spec.defaultY, z: bz },
+            seed: params.seed,
+            versionTag: params.versionTag,
+            expectedChests: spec.expectedChests,
+            chunkHash: computeChunkHash({
+              seed: params.seed,
+              versionTag: params.versionTag,
+              dimension: spec.dimension,
+              x: bx,
+              z: bz,
+              structureType: spec.structureType,
+            }),
+            notes: 'Seed-derived structure candidate near origin',
+            createdAt: Date.now(),
+          },
+        });
+      }
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxResults)
+    .map((entry) => entry.target);
 }

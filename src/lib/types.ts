@@ -6,7 +6,7 @@ export type StructureType =
 
 export type Dimension = 'overworld' | 'nether';
 
-export type TravelMode = 'walking' | 'elytra';
+export type TravelMode = 'manual' | 'walking' | 'elytra';
 
 export type TargetState = 'queued' | 'scanned_found' | 'cooldown' | 'blacklisted' | 'version_mismatch';
 

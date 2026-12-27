@@ -36,7 +36,8 @@ interface QueueViewProps {
   onMarkFound: (targetId: string) => void;
   onRestoreTarget: (targetId: string) => void;
   onDeleteTarget: (targetId: string) => void;
-  onSwitchTravelMode: (mode: 'walking' | 'elytra') => void;
+  onSwitchTravelMode: (mode: 'manual' | 'walking' | 'elytra') => void;
+  onScanSeedNearOrigin: () => void;
   onNavigateToMap: (targetId: string) => void;
   onNavigateToLogoff: () => void;
 }
@@ -70,6 +71,7 @@ export function QueueView({
   onRestoreTarget,
   onDeleteTarget,
   onSwitchTravelMode,
+  onScanSeedNearOrigin,
   onNavigateToMap,
   onNavigateToLogoff,
 }: QueueViewProps) {
@@ -165,7 +167,12 @@ export function QueueView({
             {formatDuration(summary.totalMinutes)}
           </p>
           <p className="mt-1 text-xs text-ink-secondary">
-            {config.travelMode === 'elytra' ? 'Elytra flight' : 'Walking default'} · {config.routing.preferNetherRoof ? 'Nether roof' : 'Overworld'}
+            {config.travelMode === 'manual'
+              ? 'Manual mode (35 m/s)'
+              : config.travelMode === 'elytra'
+              ? 'Elytra flight'
+              : 'Walking default'}{' '}
+            · {config.routing.preferNetherRoof ? 'Nether roof' : 'Overworld'}
           </p>
         </div>
 
@@ -242,12 +249,24 @@ export function QueueView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Quick travel mode switch (Walking default, Elytra optional) */}
+          {/* Quick travel mode switch (Manual / Walking / Elytra) */}
           <div
             className="inline-flex items-center gap-1 p-1 bg-surface-muted border border-border-hairline rounded-lg"
             role="group"
             aria-label="Travel mode"
           >
+            <button
+              type="button"
+              onClick={() => onSwitchTravelMode('manual')}
+              aria-pressed={config.travelMode === 'manual'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                config.travelMode === 'manual'
+                  ? 'bg-accent text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Manual mode
+            </button>
             <button
               type="button"
               onClick={() => onSwitchTravelMode('walking')}
@@ -352,6 +371,13 @@ export function QueueView({
             <span>
               Seed <span className="font-mono text-ink tabular-nums">{config.worldSeed}</span>
             </span>
+            <button
+              type="button"
+              onClick={onScanSeedNearOrigin}
+              className="font-medium text-accent hover:text-accent-hover underline-offset-2 hover:underline cursor-pointer"
+            >
+              Find nearest from seed
+            </button>
             <span aria-hidden="true">·</span>
             <span>Fabric {config.minecraftVersion}</span>
             <span aria-hidden="true">·</span>
