@@ -25,10 +25,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Gradle 9.2
+      - name: Set up Gradle 9.2.1
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '9.2'
+          gradle-version: '9.2.1'
 
       - name: Build Fabric 1.21.11 JAR
         run: gradle -p fabric-mod build --no-daemon
