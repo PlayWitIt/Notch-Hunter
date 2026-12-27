@@ -89,7 +89,7 @@ public class LogoutSnapshotTracker {
         SnapshotData data = new SnapshotData();
         data.capturedAt = System.currentTimeMillis();
         data.reason = reason;
-        String dimId = player.getEntityWorld().getRegistryKey().getValue().toString();
+        String dimId = world.getRegistryKey().getValue().toString();
         data.dimension = "minecraft:the_nether".equals(dimId) ? "nether" : "overworld";
         data.x = (int) Math.round(player.getX());
         data.y = (int) Math.round(player.getY());
