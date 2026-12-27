@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "atlas_queue",
+  "version": "${version}",
+  "name": "Atlas Queue",
+  "description": "Version-tagged structure seed queue runner for minecraft:enchanted_golden_apple hunts with shulker/ender-chest stashing, V settings keybind, Mod Menu config screen, and log-off entity/health tracking.",
+  "authors": [
+    "Atlas Queue"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.atlasqueue.AtlasQueueClient"
+    ],
+    "modmenu": [
+      "com.atlasqueue.config.AtlasQueueModMenuIntegration"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": "*",
+    "baritone": "*",
+    "meteor-client": "*"
+  }
+}
