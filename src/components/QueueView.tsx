@@ -127,6 +127,7 @@ export function QueueView({
 
   function handleSaveStart(e: React.FormEvent) {
     e.preventDefault();
+    if (startDraft.x.trim() === '' || startDraft.z.trim() === '') return;
     const x = Number(startDraft.x);
     const z = Number(startDraft.z);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;

@@ -107,6 +107,12 @@ export interface PlannerConfig {
     openConfigModifier: string;
     openConfigLabel: string;
   };
+  modMenu: {
+    enabled: boolean;
+    entrypoint: string;
+    configScreenTitle: string;
+    openWithKeybindInScreens: boolean;
+  };
   logoutCapture: {
     enabled: boolean;
     scanRadiusBlocks: number;

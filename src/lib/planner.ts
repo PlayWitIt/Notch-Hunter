@@ -105,9 +105,15 @@ export function createDefaultConfig(): PlannerConfig {
       requireEnderChestInInventory: true,
     },
     keybinds: {
-      openConfigKey: 'key.keyboard.l',
-      openConfigModifier: 'key.keyboard.right.control',
-      openConfigLabel: 'Right Ctrl + L',
+      openConfigKey: 'key.keyboard.v',
+      openConfigModifier: '',
+      openConfigLabel: 'V',
+    },
+    modMenu: {
+      enabled: true,
+      entrypoint: 'com.atlasqueue.config.AtlasQueueModMenuIntegration',
+      configScreenTitle: 'Atlas Queue Configuration',
+      openWithKeybindInScreens: true,
     },
     logoutCapture: {
       enabled: true,
@@ -571,6 +577,77 @@ export function assessLogoutRisk(snapshot: LogoutSnapshot): {
   };
 }
 
+export function minecraftKeyToDomCode(mcKey: string): string {
+  const normalized = mcKey.trim().toLowerCase();
+  if (!normalized) return 'KeyV';
+  if (!normalized.startsWith('key.keyboard.')) {
+    return mcKey.trim();
+  }
+  const suffix = normalized.slice('key.keyboard.'.length);
+  if (/^[a-z]$/.test(suffix)) {
+    return `Key${suffix.toUpperCase()}`;
+  }
+  if (/^[0-9]$/.test(suffix)) {
+    return `Digit${suffix}`;
+  }
+  if (/^f([1-9]|1[0-2])$/.test(suffix)) {
+    return suffix.toUpperCase();
+  }
+  const specialMap: Record<string, string> = {
+    'right.control': 'ControlRight',
+    'left.control': 'ControlLeft',
+    'right.shift': 'ShiftRight',
+    'left.shift': 'ShiftLeft',
+    'right.alt': 'AltRight',
+    'left.alt': 'AltLeft',
+    'left.bracket': 'BracketLeft',
+    'right.bracket': 'BracketRight',
+    semicolon: 'Semicolon',
+    comma: 'Comma',
+    period: 'Period',
+    slash: 'Slash',
+    grave: 'Backquote',
+    tab: 'Tab',
+    space: 'Space',
+  };
+  return specialMap[suffix] ?? suffix;
+}
+
+export function matchesConfigShortcut(
+  event: {
+    code: string;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+    shiftKey?: boolean;
+    repeat?: boolean;
+  },
+  keybinds: PlannerConfig['keybinds'],
+  rightCtrlHeld: boolean = false
+): boolean {
+  if (event.repeat) return false;
+  const targetCode = minecraftKeyToDomCode(keybinds.openConfigKey);
+  if (event.code !== targetCode) return false;
+
+  const mod = keybinds.openConfigModifier.trim().toLowerCase();
+  if (!mod || mod === 'none') {
+    return !event.ctrlKey && !event.metaKey && !event.altKey;
+  }
+  if (mod === 'key.keyboard.right.control') {
+    return rightCtrlHeld;
+  }
+  if (mod === 'key.keyboard.left.control' || mod === 'ctrl') {
+    return Boolean(event.ctrlKey);
+  }
+  if (mod === 'key.keyboard.left.alt' || mod === 'key.keyboard.right.alt' || mod === 'alt') {
+    return Boolean(event.altKey);
+  }
+  if (mod === 'key.keyboard.left.shift' || mod === 'key.keyboard.right.shift' || mod === 'shift') {
+    return Boolean(event.shiftKey);
+  }
+  return false;
+}
+
 export function generateExportBundle(
   targets: StructureTarget[],
   blacklist: BlacklistEntry[],
@@ -647,10 +724,15 @@ export function generateExportBundle(
     })),
   };
 
+  const keybindCombo = config.keybinds.openConfigModifier.trim()
+    ? `${config.keybinds.openConfigModifier} + ${config.keybinds.openConfigKey}`
+    : config.keybinds.openConfigKey;
+
   const cmdLines: string[] = [
     `# Atlas Queue — Baritone route script (Fabric ${config.minecraftVersion})`,
     `# Target item: ${config.targetItemId}`,
-    `# Open settings keybind: ${config.keybinds.openConfigLabel} (${config.keybinds.openConfigModifier} + ${config.keybinds.openConfigKey})`,
+    `# Open settings keybind: ${config.keybinds.openConfigLabel} (${keybindCombo})`,
+    `# Mod Menu config access: ${config.modMenu.enabled ? `enabled (${config.modMenu.entrypoint})` : 'disabled'}`,
     `# Collect & advance: ${config.stashing.autoCollectAndAdvance ? 'enabled' : 'disabled'}`,
     `# Shulker stash: ${config.stashing.stashIntoEmptyShulker ? `enabled (${config.stashing.shulkerSlotCapacity} slots/box)` : 'disabled'}`,
     `# Ender chest deposit: ${config.stashing.depositFullShulkerInEnderChest ? 'deposit full shulker if ender_chest in inventory' : 'disabled'}`,
@@ -739,9 +821,15 @@ export function generateExportBundle(
     keybinds: {
       openConfig: {
         label: config.keybinds.openConfigLabel,
-        modifier: config.keybinds.openConfigModifier,
+        modifier: config.keybinds.openConfigModifier.trim() || null,
         key: config.keybinds.openConfigKey,
       },
+    },
+    modMenu: {
+      enabled: config.modMenu.enabled,
+      entrypoint: config.modMenu.entrypoint,
+      configScreenTitle: config.modMenu.configScreenTitle,
+      openWithKeybindInScreens: config.modMenu.openWithKeybindInScreens,
     },
     logoutCapture: {
       enabled: config.logoutCapture.enabled,
@@ -774,10 +862,13 @@ export function generateExportBundle(
     version: '1.0.0',
     name: 'Atlas Queue',
     description:
-      'Version-tagged structure seed queue runner for minecraft:enchanted_golden_apple hunts with chunk-hash failure caching and Baritone routing.',
+      'Version-tagged structure seed queue runner for minecraft:enchanted_golden_apple hunts with chunk-hash failure caching, Baritone routing, and Mod Menu config access.',
     environment: 'client',
     entrypoints: {
       client: ['com.atlasqueue.AtlasQueueClient'],
+      ...(config.modMenu.enabled && config.modMenu.entrypoint.trim()
+        ? { modmenu: [config.modMenu.entrypoint.trim()] }
+        : {}),
     },
     depends: {
       fabricloader: '>=0.16.10',
@@ -786,6 +877,7 @@ export function generateExportBundle(
       'fabric-api': '*',
     },
     suggests: {
+      modmenu: '*',
       baritone: '*',
       'meteor-client': '*',
     },

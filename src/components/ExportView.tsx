@@ -36,14 +36,14 @@ const EXPORT_TABS: {
     label: 'Mod config JSON',
     filename: 'atlas-queue.json',
     mime: 'application/json',
-    description: 'Drop-in client config covering Walking (default) / optional Meteor Elytra Fly, strict item matching, and pacing guards.',
+    description: 'Drop-in client config covering Walking (default) / optional Meteor Elytra Fly, V keybind, Mod Menu config access, and pacing guards.',
   },
   {
     id: 'fabric',
     label: 'fabric.mod.json',
     filename: 'fabric.mod.json',
     mime: 'application/json',
-    description: 'Fabric 1.21.11 mod descriptor referencing Java 21, Fabric Loader, and suggested Baritone / Meteor Client integrations.',
+    description: 'Fabric 1.21.11 mod descriptor with Java 21, Fabric API, Mod Menu config entrypoint, and suggested Baritone / Meteor Client integrations.',
   },
   {
     id: 'csv',

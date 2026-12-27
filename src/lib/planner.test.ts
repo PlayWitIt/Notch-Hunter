@@ -8,6 +8,7 @@ import {
   createDefaultConfig,
   evaluateTarget,
   generateExportBundle,
+  matchesConfigShortcut,
   sortNearbyActors,
   toNetherCoords,
   validateTargetInput,
@@ -141,18 +142,44 @@ test('export bundle includes shulker box and ender chest stashing rules', () => 
   assert.ok(bundle.baritoneCommands.includes('Ender chest deposit: deposit full shulker'));
 });
 
-test('default config and exports bind Right Ctrl + L to open settings', () => {
+test('default config and exports bind V to open settings and expose Mod Menu config', () => {
   const cfg = createDefaultConfig();
-  assert.equal(cfg.keybinds.openConfigLabel, 'Right Ctrl + L');
-  assert.equal(cfg.keybinds.openConfigModifier, 'key.keyboard.right.control');
-  assert.equal(cfg.keybinds.openConfigKey, 'key.keyboard.l');
+  assert.equal(cfg.keybinds.openConfigLabel, 'V');
+  assert.equal(cfg.keybinds.openConfigModifier, '');
+  assert.equal(cfg.keybinds.openConfigKey, 'key.keyboard.v');
+  assert.equal(cfg.modMenu.enabled, true);
+  assert.equal(cfg.modMenu.entrypoint, 'com.atlasqueue.config.AtlasQueueModMenuIntegration');
+
+  assert.equal(matchesConfigShortcut({ code: 'KeyV' }, cfg.keybinds), true);
+  assert.equal(matchesConfigShortcut({ code: 'KeyV', ctrlKey: true }, cfg.keybinds), false);
+  assert.equal(matchesConfigShortcut({ code: 'KeyV', metaKey: true }, cfg.keybinds), false);
 
   const bundle = generateExportBundle(INITIAL_TARGETS, INITIAL_BLACKLIST, cfg, { x: 0, y: 64, z: 0 });
   const modCfg = JSON.parse(bundle.modConfigJson);
-  assert.equal(modCfg.keybinds.openConfig.modifier, 'key.keyboard.right.control');
-  assert.equal(modCfg.keybinds.openConfig.key, 'key.keyboard.l');
-  assert.equal(modCfg.keybinds.openConfig.label, 'Right Ctrl + L');
-  assert.ok(bundle.baritoneCommands.includes('Open settings keybind: Right Ctrl + L'));
+  const fabricMeta = JSON.parse(bundle.fabricMetaJson);
+  assert.equal(modCfg.keybinds.openConfig.modifier, null);
+  assert.equal(modCfg.keybinds.openConfig.key, 'key.keyboard.v');
+  assert.equal(modCfg.keybinds.openConfig.label, 'V');
+  assert.equal(modCfg.modMenu.enabled, true);
+  assert.deepEqual(fabricMeta.entrypoints.modmenu, [
+    'com.atlasqueue.config.AtlasQueueModMenuIntegration',
+  ]);
+  assert.equal(fabricMeta.suggests.modmenu, '*');
+  assert.ok(bundle.baritoneCommands.includes('Open settings keybind: V (key.keyboard.v)'));
+  assert.ok(bundle.baritoneCommands.includes('Mod Menu config access: enabled'));
+
+  const disabledModMenuCfg = {
+    ...cfg,
+    modMenu: { ...cfg.modMenu, enabled: false },
+  };
+  const disabledBundle = generateExportBundle(
+    INITIAL_TARGETS,
+    INITIAL_BLACKLIST,
+    disabledModMenuCfg,
+    { x: 0, y: 64, z: 0 }
+  );
+  const disabledFabricMeta = JSON.parse(disabledBundle.fabricMetaJson);
+  assert.equal(disabledFabricMeta.entrypoints.modmenu, undefined);
 });
 
 test('logout snapshot sorts players first, assesses risk, and exports cleanly', () => {

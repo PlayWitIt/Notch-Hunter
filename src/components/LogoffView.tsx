@@ -125,9 +125,17 @@ export function LogoffView({
 
   function handleSaveSnapshot(e: React.FormEvent) {
     e.preventDefault();
-    const x = Math.round(Number(coordDraft.x) || 0);
-    const y = Math.min(320, Math.max(-64, Math.round(Number(coordDraft.y) || 64)));
-    const z = Math.round(Number(coordDraft.z) || 0);
+    const rawX = Number(coordDraft.x);
+    const rawY = Number(coordDraft.y);
+    const rawZ = Number(coordDraft.z);
+    const x = coordDraft.x.trim() !== '' && Number.isFinite(rawX) ? Math.round(rawX) : snapshot.coords.x;
+    const y =
+      coordDraft.y.trim() !== '' && Number.isFinite(rawY)
+        ? Math.min(320, Math.max(-64, Math.round(rawY)))
+        : snapshot.coords.y;
+    const z = coordDraft.z.trim() !== '' && Number.isFinite(rawZ) ? Math.round(rawZ) : snapshot.coords.z;
+    const rawHp = Number(coordDraft.playerHealth);
+    const rawHunger = Number(coordDraft.playerHunger);
     onUpdateSnapshot({
       ...snapshot,
       capturedAt: Date.now(),
@@ -136,9 +144,12 @@ export function LogoffView({
       reason: coordDraft.reason,
       playerHealth: Math.min(
         snapshot.playerMaxHealth,
-        Math.max(0, Number(coordDraft.playerHealth) || 0)
+        Math.max(0, coordDraft.playerHealth.trim() !== '' && Number.isFinite(rawHp) ? rawHp : snapshot.playerHealth)
       ),
-      playerHunger: Math.min(20, Math.max(0, Math.round(Number(coordDraft.playerHunger) || 0))),
+      playerHunger: Math.min(
+        20,
+        Math.max(0, coordDraft.playerHunger.trim() !== '' && Number.isFinite(rawHunger) ? Math.round(rawHunger) : snapshot.playerHunger)
+      ),
       emptyShulkers: Math.max(0, Math.round(Number(coordDraft.emptyShulkers) || 0)),
       fullShulkers: Math.max(0, Math.round(Number(coordDraft.fullShulkers) || 0)),
       hasEnderChest: coordDraft.hasEnderChest,
@@ -191,7 +202,10 @@ export function LogoffView({
     });
   }
 
-  const playerHpPct = Math.round((snapshot.playerHealth / snapshot.playerMaxHealth) * 100);
+  const playerHpPct = Math.min(
+    100,
+    Math.max(0, Math.round((snapshot.playerHealth / Math.max(1, snapshot.playerMaxHealth)) * 100))
+  );
 
   return (
     <div className="space-y-6">
@@ -434,6 +448,17 @@ export function LogoffView({
             </label>
           </div>
 
+          <label className="block">
+            <span className="text-xs font-medium text-ink-secondary">Snapshot note</span>
+            <input
+              type="text"
+              value={coordDraft.notes}
+              onChange={(e) => setCoordDraft((d) => ({ ...d, notes: e.target.value }))}
+              placeholder="Location context or portal note..."
+              className="mt-1 w-full px-3 py-2 text-xs bg-surface border border-border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
+            />
+          </label>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
               <input
@@ -602,7 +627,10 @@ export function LogoffView({
               </thead>
               <tbody className="divide-y divide-border-hairline text-[13px]">
                 {sortedActors.map((actor) => {
-                  const pct = Math.min(100, Math.round((actor.health / actor.maxHealth) * 100));
+                  const pct = Math.min(
+                    100,
+                    Math.max(0, Math.round((actor.health / Math.max(1, actor.maxHealth)) * 100))
+                  );
                   const barColor =
                     pct <= 35 ? 'bg-status-err' : pct <= 70 ? 'bg-status-warn' : 'bg-status-ok';
                   return (

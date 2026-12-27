@@ -98,17 +98,18 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
               />
             </label>
             <label className="block sm:col-span-5">
-              <span className="text-xs font-medium text-ink-secondary">Modifier ID</span>
+              <span className="text-xs font-medium text-ink-secondary">Modifier ID (optional)</span>
               <input
                 type="text"
                 value={config.keybinds.openConfigModifier}
+                placeholder="None (single-key bind)"
                 onChange={(e) =>
                   updateField('keybinds', {
                     ...config.keybinds,
                     openConfigModifier: e.target.value,
                   })
                 }
-                className="mt-1 w-full px-3 py-2 text-xs font-mono bg-surface border border-border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
+                className="mt-1 w-full px-3 py-2 text-xs font-mono bg-surface border border-border-hairline rounded-lg text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent"
               />
             </label>
             <label className="block sm:col-span-3">
@@ -127,8 +128,65 @@ export function RoutingConfigView({ config, onChange }: RoutingConfigViewProps) 
             </label>
           </div>
           <p className="mt-1.5 text-xs text-ink-muted">
-            Press <span className="font-mono text-ink">Right Ctrl + L</span> in-game or in this workbench to open configuration settings.
+            Press <span className="font-mono text-ink">{config.keybinds.openConfigLabel || 'V'}</span> in-game or in this workbench to open configuration settings{config.modMenu.enabled ? ', or click Configure in Mod Menu.' : '.'}
           </p>
+
+          <div className="mt-4 pt-4 border-t border-border-hairline space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2.5 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.modMenu.enabled}
+                  onChange={(e) =>
+                    updateField('modMenu', {
+                      ...config.modMenu,
+                      enabled: e.target.checked,
+                    })
+                  }
+                  className="accent-accent"
+                />
+                <span>
+                  <span className="font-medium text-ink block">Expose config screen in Mod Menu</span>
+                  <span className="text-ink-secondary">
+                    Registers the Fabric <span className="font-mono text-ink">modmenu</span> entrypoint and <span className="font-mono text-ink">ModMenuApi</span> screen factory.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            {config.modMenu.enabled && (
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
+                <label className="block sm:col-span-7">
+                  <span className="text-xs font-medium text-ink-secondary">Mod Menu entrypoint</span>
+                  <input
+                    type="text"
+                    value={config.modMenu.entrypoint}
+                    onChange={(e) =>
+                      updateField('modMenu', {
+                        ...config.modMenu,
+                        entrypoint: e.target.value,
+                      })
+                    }
+                    className="mt-1 w-full px-3 py-2 text-xs font-mono bg-surface border border-border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
+                  />
+                </label>
+                <label className="block sm:col-span-5">
+                  <span className="text-xs font-medium text-ink-secondary">Config screen title</span>
+                  <input
+                    type="text"
+                    value={config.modMenu.configScreenTitle}
+                    onChange={(e) =>
+                      updateField('modMenu', {
+                        ...config.modMenu,
+                        configScreenTitle: e.target.value,
+                      })
+                    }
+                    className="mt-1 w-full px-3 py-2 text-xs bg-surface border border-border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
 
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button

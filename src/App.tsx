@@ -21,6 +21,7 @@ import {
   buildGreedyRoute,
   createDefaultConfig,
   generateExportBundle,
+  matchesConfigShortcut,
   sortQueueByEV,
 } from './lib/planner';
 import {
@@ -64,6 +65,10 @@ function loadState(): PersistedState {
     }
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const defaultCfg = createDefaultConfig();
+    const savedKeybinds = parsed.config?.keybinds;
+    const isLegacyDefaultBind =
+      savedKeybinds?.openConfigKey === 'key.keyboard.l' &&
+      savedKeybinds?.openConfigModifier === 'key.keyboard.right.control';
     return {
       targets: Array.isArray(parsed.targets) && parsed.targets.length > 0 ? parsed.targets : INITIAL_TARGETS,
       blacklist: Array.isArray(parsed.blacklist) ? parsed.blacklist : INITIAL_BLACKLIST,
@@ -75,7 +80,10 @@ function loadState(): PersistedState {
             routing: { ...defaultCfg.routing, ...(parsed.config.routing ?? {}) },
             scanning: { ...defaultCfg.scanning, ...(parsed.config.scanning ?? {}) },
             stashing: { ...defaultCfg.stashing, ...(parsed.config.stashing ?? {}) },
-            keybinds: { ...defaultCfg.keybinds, ...(parsed.config.keybinds ?? {}) },
+            keybinds: isLegacyDefaultBind
+              ? defaultCfg.keybinds
+              : { ...defaultCfg.keybinds, ...(savedKeybinds ?? {}) },
+            modMenu: { ...defaultCfg.modMenu, ...(parsed.config.modMenu ?? {}) },
             logoutCapture: { ...defaultCfg.logoutCapture, ...(parsed.config.logoutCapture ?? {}) },
             stability: { ...defaultCfg.stability, ...(parsed.config.stability ?? {}) },
           }
@@ -128,16 +136,26 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const rightCtrlHeldRef = useRef(false);
 
+  const keybindsRef = useRef(state.config.keybinds);
+  keybindsRef.current = state.config.keybinds;
+
   useEffect(() => {
+    function isEditableTarget(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    }
     function handleKeyDown(e: KeyboardEvent) {
       if (e.code === 'ControlRight') {
         rightCtrlHeldRef.current = true;
         return;
       }
-      if (e.code === 'KeyL' && rightCtrlHeldRef.current) {
+      if (isEditableTarget(e.target)) return;
+      const activeBinds = keybindsRef.current;
+      if (matchesConfigShortcut(e, activeBinds, rightCtrlHeldRef.current)) {
         e.preventDefault();
         setActiveView('routing');
-        setNotice('Opened configuration settings (Right Ctrl + L)');
+        setNotice(`Opened configuration settings (${activeBinds.openConfigLabel || 'V'})`);
       }
     }
     function handleKeyUp(e: KeyboardEvent) {
@@ -323,20 +341,35 @@ export default function App() {
       if (!Array.isArray(parsed.queue)) {
         return { ok: false, message: 'Invalid format: JSON must contain a "queue" array.' };
       }
+      const allowedTypes = new Set<StructureTarget['structureType']>([
+        'ancient_city',
+        'woodland_mansion',
+        'bastion_remnant',
+        'desert_pyramid',
+      ]);
       const imported: StructureTarget[] = parsed.queue.map(
-        (item: Record<string, unknown>, idx: number) => ({
-          id: String(item.id ?? `imp-${Date.now()}-${idx}`),
-          label: String(item.label ?? `Imported target ${idx + 1}`),
-          structureType: (item.structureType as StructureTarget['structureType']) ?? 'ancient_city',
-          dimension: (item.dimension as StructureTarget['dimension']) ?? 'overworld',
-          coords: (item.coords as Coordinates) ?? { x: 0, y: 64, z: 0 },
-          seed: String(parsed.worldSeed ?? state.config.worldSeed),
-          versionTag: String(item.versionTag ?? parsed.minecraftVersion ?? state.config.minecraftVersion),
-          expectedChests: Number(item.expectedChests) || 8,
-          chunkHash: String(item.chunkHash ?? '00000000'),
-          notes: String(item.notes ?? ''),
-          createdAt: Date.now(),
-        })
+        (item: Record<string, unknown>, idx: number) => {
+          const rawCoords = (item.coords as Partial<Coordinates> | undefined) ?? {};
+          const rawType = String(item.structureType ?? 'ancient_city') as StructureTarget['structureType'];
+          const rawDim = String(item.dimension ?? 'overworld');
+          return {
+            id: String(item.id ?? `imp-${Date.now()}-${idx}`),
+            label: String(item.label ?? `Imported target ${idx + 1}`),
+            structureType: allowedTypes.has(rawType) ? rawType : 'ancient_city',
+            dimension: rawDim === 'nether' ? 'nether' : 'overworld',
+            coords: {
+              x: Number.isFinite(Number(rawCoords.x)) ? Math.round(Number(rawCoords.x)) : 0,
+              y: Number.isFinite(Number(rawCoords.y)) ? Math.round(Number(rawCoords.y)) : 64,
+              z: Number.isFinite(Number(rawCoords.z)) ? Math.round(Number(rawCoords.z)) : 0,
+            },
+            seed: String(parsed.worldSeed ?? state.config.worldSeed),
+            versionTag: String(item.versionTag ?? parsed.minecraftVersion ?? state.config.minecraftVersion),
+            expectedChests: Math.max(1, Number(item.expectedChests) || 8),
+            chunkHash: String(item.chunkHash ?? '00000000'),
+            notes: String(item.notes ?? ''),
+            createdAt: Date.now(),
+          };
+        }
       );
       setState((prev) => ({
         ...prev,
@@ -416,7 +449,8 @@ export default function App() {
             Mode: {state.config.travelMode === 'elytra' ? 'Elytra fly' : 'Walking (default)'}
           </p>
           <p className="font-mono text-ink-muted truncate">
-            Settings: {state.config.keybinds.openConfigLabel}
+            Settings: {state.config.keybinds.openConfigLabel || 'V'}
+            {state.config.modMenu.enabled ? ' · Mod Menu' : ''}
           </p>
         </div>
       </aside>
